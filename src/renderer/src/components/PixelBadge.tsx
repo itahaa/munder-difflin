@@ -60,16 +60,16 @@ export function PixelBadge({ status, label, style }: PixelBadgeProps) {
       style={{
         display: 'inline-flex',
         alignItems: 'center',
-        // Same reason as PixelButton: a status chip that shrinks spills its text
-        // under the controls beside it instead of holding its own width.
         flexShrink: 0,
-        gap: 6,
-        padding: '2px 8px 0',
-        background: 'var(--cth-cream-100)',
+        gap: 5,
+        padding: '2px 8px',
+        borderRadius: 'var(--cth-radius-pill, 999px)',
+        background: 'var(--cth-paper-200)',
         boxShadow: `inset 0 0 0 1px ${colorByStatus[status]}`,
         fontFamily: 'var(--cth-font-ui)',
-        fontSize: 'var(--cth-text-body-sm)',
-        lineHeight: '18px',
+        fontSize: 11.5,
+        fontWeight: 500,
+        lineHeight: '16px',
         color: 'var(--cth-ink-900)',
         userSelect: 'none',
         ...style
@@ -77,10 +77,10 @@ export function PixelBadge({ status, label, style }: PixelBadgeProps) {
     >
       <span
         style={{
-          width: 8,
-          height: 8,
-          background: colorByStatus[status],
-          boxShadow: 'inset 0 0 0 1px var(--cth-ink-300)'
+          width: 7,
+          height: 7,
+          borderRadius: '50%',
+          background: colorByStatus[status]
         }}
       />
       {text}

@@ -149,21 +149,20 @@ export function AgentDetailPanel({ agent }: AgentDetailPanelProps) {
         flexShrink: 0
       }}>
         <div style={{
-          width: 32, height: 32,
+          width: 34, height: 34, borderRadius: 8,
           background: `var(--cth-${agent.accent}-light)`,
           boxShadow: 'inset 0 0 0 1px var(--cth-ink-300)',
-          display: 'flex', alignItems: 'flex-end', justifyContent: 'center', overflow: 'hidden',
+          display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden',
           flexShrink: 0
         }}>
-          <SpritePortrait character={agent.character} scale={1} />
+          <SpritePortrait character={agent.character} size={30} rounded={6} />
         </div>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ display: 'flex', minWidth: 0, lineHeight: '14px' }}>
+          <div style={{ display: 'flex', minWidth: 0, lineHeight: '16px' }}>
             <AgentNameEditor
               name={agent.name}
               onCommit={(name) => renameAgent(agent.id, name)}
-              uppercase
-              fontSize={10}
+              fontSize={13}
             />
           </div>
           <div style={{

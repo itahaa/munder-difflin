@@ -46,7 +46,11 @@ export type OfficeCharacterName = BuiltinCharacterName | CustomAvatarId | Preset
 export interface CastMember {
   name: OfficeCharacterName;
   displayName: string;
-  /** Signature accent color (hex) — used for the in-scene selection glow. */
+  /** Short professional role shown in modern studio cards & picker. */
+  role?: string;
+  /** Arabic role subtitle when RTL/Arabic UI is active. */
+  roleAr?: string;
+  /** Signature accent color (hex) — used for glow & studio badge. */
   shirt: string;
   /** Blurb shown when this character is picked / has no description yet. */
   blurb: string;
@@ -55,21 +59,21 @@ export interface CastMember {
 /** Selectable roster, in display order. Built-ins only: custom avatars and
  *  presets are listed by the picker from their own sources. */
 export const OFFICE_CAST: CastMember[] = [
-  { name: 'michael',  displayName: 'Michael',  shirt: '#5a6b8c', blurb: "World's best boss" },
-  { name: 'jim',      displayName: 'Jim',      shirt: '#6fa8dc', blurb: 'Salesman, prankster' },
-  { name: 'pam',      displayName: 'Pam',      shirt: '#9caf88', blurb: 'Receptionist, artist' },
-  { name: 'dwight',   displayName: 'Dwight',   shirt: '#b89b3e', blurb: 'Assistant (to the) RM' },
-  { name: 'kevin',    displayName: 'Kevin',    shirt: '#4a7ab5', blurb: 'Accounting' },
-  { name: 'angela',   displayName: 'Angela',   shirt: '#8a86a6', blurb: 'Head of accounting' },
-  { name: 'oscar',    displayName: 'Oscar',    shirt: '#7a4b6b', blurb: 'Accountant' },
-  { name: 'stanley',  displayName: 'Stanley',  shirt: '#8c5a4b', blurb: 'Sales, crossword' },
-  { name: 'phyllis',  displayName: 'Phyllis',  shirt: '#b08bbf', blurb: 'Sales' },
-  { name: 'andy',     displayName: 'Andy',     shirt: '#6fae6f', blurb: 'Cornell, a cappella' },
-  { name: 'kelly',    displayName: 'Kelly',    shirt: '#d16ba5', blurb: 'Customer service' },
-  { name: 'ryan',     displayName: 'Ryan',     shirt: '#3a3a44', blurb: 'The temp' },
-  { name: 'toby',     displayName: 'Toby',     shirt: '#9a8c5a', blurb: 'Human resources' },
-  { name: 'creed',    displayName: 'Creed',    shirt: '#6b7a4b', blurb: 'Quality assurance' },
-  { name: 'meredith', displayName: 'Meredith', shirt: '#b5544a', blurb: 'Supplier relations' },
+  { name: 'michael',  displayName: 'Commander',  role: 'Lead & Orchestrator',    roleAr: 'القائد والمنسّق',     shirt: '#6366F1', blurb: 'Lead & Orchestrator · القائد والمنسّق العام' },
+  { name: 'jim',      displayName: 'Developer',  role: 'Full-Stack Engineer',    roleAr: 'مهندس برمجيات',       shirt: '#38BDF8', blurb: 'Full-Stack Engineer · المبرمج' },
+  { name: 'pam',      displayName: 'Designer',   role: 'UI/UX Designer',         roleAr: 'مصمم واجهات',         shirt: '#F472B6', blurb: 'UI/UX Designer · المصمم' },
+  { name: 'dwight',   displayName: 'Architect',  role: 'Security & Code Review', roleAr: 'المراجع والمعماري',   shirt: '#F59E0B', blurb: 'Security & Code Review · المراجع' },
+  { name: 'kevin',    displayName: 'Analyst',    role: 'Data & Insights',        roleAr: 'محلل بيانات',         shirt: '#10B981', blurb: 'Data & Insights · المحلل' },
+  { name: 'angela',   displayName: 'QA Tester',  role: 'Quality & Testing',      roleAr: 'مهندس جودة واختبار', shirt: '#A78BFA', blurb: 'Quality & Testing · المختبر' },
+  { name: 'oscar',    displayName: 'Researcher', role: 'Deep Research',          roleAr: 'باحث تقني',           shirt: '#2DD4BF', blurb: 'Deep Research · الباحث' },
+  { name: 'stanley',  displayName: 'DevOps',     role: 'Infra & Releases',       roleAr: 'مهندس بنية ونشر',     shirt: '#FB923C', blurb: 'Infra & Releases · البنية التحتية' },
+  { name: 'phyllis',  displayName: 'Writer',     role: 'Docs & Content',         roleAr: 'كاتب محتوى وتوثيق',   shirt: '#E879F9', blurb: 'Docs & Content · الكاتب' },
+  { name: 'andy',     displayName: 'Product',    role: 'Product Manager',        roleAr: 'مدير منتج',           shirt: '#4ADE80', blurb: 'Product Manager · مدير المنتج' },
+  { name: 'kelly',    displayName: 'Growth',     role: 'Marketing & Comms',      roleAr: 'نمو وتسويق',          shirt: '#FB7185', blurb: 'Marketing & Comms · التسويق' },
+  { name: 'ryan',     displayName: 'Scout',      role: 'Rapid Prototyper',       roleAr: 'مطور تجارب سريعة',    shirt: '#94A3B8', blurb: 'Rapid Prototyper · مساعد سريع' },
+  { name: 'toby',     displayName: 'Support',    role: 'Customer & Ops Support', roleAr: 'دعم ومساعدة',         shirt: '#60A5FA', blurb: 'Customer & Ops Support · الدعم' },
+  { name: 'creed',    displayName: 'Debugger',   role: 'Bug Hunter',             roleAr: 'صائد الأخطاء',        shirt: '#C084FC', blurb: 'Bug Hunter · صائد الأخطاء' },
+  { name: 'meredith', displayName: 'Automator',  role: 'Scripts & Integrations', roleAr: 'مهندس أتمتة',         shirt: '#F87171', blurb: 'Scripts & Integrations · الأتمتة' },
 ];
 
 export const CAST_BY_NAME: Record<BuiltinCharacterName, CastMember> =

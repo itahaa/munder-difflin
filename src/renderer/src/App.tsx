@@ -28,6 +28,8 @@ import { DegradedToast } from '@/components/DegradedToast';
 import { ToastHost } from '@/components/ToastHost';
 import { UpdateBadge } from '@/components/UpdateBadge';
 import { useAppTheme, toggleAppTheme } from '@/design/theme';
+import { useFloorMode, toggleFloorMode } from '@/design/performance';
+import { LiteOfficeFloor } from '@/scene/office/LiteOfficeFloor';
 import { normalizeSeason, setSeason } from '@/design/season';
 import { GlyphSprite } from '@/components/RoleGlyph';
 import { LimitsChip } from '@/components/limits/LimitsChip';
@@ -41,7 +43,6 @@ import { acquireTerminal, answerTerminalProbe, notifyThemeChangeAll } from '@/co
 import { markHiveOpen } from '@/components/crashReload';
 import { FullscreenTerminal } from '@/components/FullscreenTerminal';
 import { TaskDetailOverlay } from '@/components/TaskDetailOverlay';
-import { IdePanel } from '@/ide/IdePanel';
 import { IdeShortcut } from '@/ide/IdeShortcut';
 import { AppOverlaySlot } from '@/components/AppSlots';
 import brandLogo from '@brand/logo.png?url';
@@ -53,6 +54,11 @@ import { WindowMenuButton } from '@/components/WindowMenuButton';
    picker and onboarding draw without it. */
 const OfficeFloor = lazy(async () => ({
   default: (await import('@/scene/office/OfficeFloor')).OfficeFloor
+}));
+
+/* Monaco Editor (~12 MB) is loaded lazily only when the user opens the IDE. */
+const IdePanel = lazy(async () => ({
+  default: (await import('@/ide/IdePanel')).IdePanel
 }));
 
 /** Restored agents come back marked with this action until their session
@@ -76,7 +82,7 @@ function BootOverlay({ onboardingComplete }: { onboardingComplete: boolean | und
       style={{
         position: 'fixed', inset: 0, zIndex: 800,
         display: 'flex', alignItems: 'center', justifyContent: 'center',
-        background: 'rgba(26, 19, 32, 0.35)', backdropFilter: 'blur(6px)'
+        background: 'rgba(11, 14, 20, 0.55)', backdropFilter: 'blur(8px)'
       }}
     >
       <div style={{ width: 360 }}>
@@ -84,7 +90,7 @@ function BootOverlay({ onboardingComplete }: { onboardingComplete: boolean | und
           <div style={{ padding: 20, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 14 }}>
             <div style={{ display: 'flex', gap: 6 }}>
               {[0, 1, 2, 3].map((i) => (
-                <span key={i} style={{ width: 14, height: 14, background: '#6E1423', boxShadow: 'var(--cth-shadow-hard)', animation: 'cth-blink 1s steps(1, end) infinite', animationDelay: `${i * 0.2}s` }} />
+                <span key={i} style={{ width: 12, height: 12, borderRadius: 4, background: 'var(--cth-brand, #6366F1)', animation: 'cth-blink 1s steps(1, end) infinite', animationDelay: `${i * 0.2}s` }} />
               ))}
             </div>
             <p style={{ margin: 0, fontSize: 13, lineHeight: '20px', textAlign: 'center', color: 'var(--cth-ink-700)' }}>
@@ -114,7 +120,7 @@ function BootClock() {
 /** App still waiting for its config. A blank page; the start loader stays over it. */
 function BootHold() {
   useLayoutEffect(holdForRecords, []);
-  return <div style={{ width: '100vw', height: '100vh', background: 'var(--cth-cream-100)' }} />;
+  return <div style={{ width: '100vw', height: '100vh', background: 'var(--cth-cream-50)' }} />;
 }
 
 /** The focus mode toggle: the fullscreen terminal for the selected agent,
@@ -131,10 +137,12 @@ function toggleFocusMode(): void {
 const TOP_BUTTON: CSSProperties = {
   display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
   width: 28, height: 28, padding: 0,
-  background: 'var(--cth-paper-100)',
-  boxShadow: 'inset 0 0 0 1px var(--cth-ink-300)',
+  background: 'var(--cth-cream-200)',
+  boxShadow: 'inset 0 0 0 1px var(--cth-ink-100)',
+  borderRadius: 7,
   border: 'none', cursor: 'pointer',
-  color: 'var(--cth-ink-900)'
+  color: 'var(--cth-ink-900)',
+  transition: 'background 120ms ease, box-shadow 120ms ease'
 };
 
 export function App() {
@@ -154,6 +162,7 @@ export function App() {
   const godStatus = useStore(s => s.godStatus);
   const fullscreenAgentId = useStore(s => s.fullscreenAgentId);
   const appThemeNow = useAppTheme();
+  const floorModeNow = useFloorMode();
   const flipTheme = () => {
     const next = toggleAppTheme();
     // Tell every RUNNING program the theme flipped. xterm repaints its own
@@ -425,16 +434,16 @@ export function App() {
       <div
         ref={windowBarRef}
         className="cth-titlebar-drag cth-window-bar cth-window-bar-flat"
-        data-window-bar-color="var(--cth-cream-200)"
+        data-window-bar-color="var(--cth-cream-100)"
         style={{
-          height: 36, minHeight: 36,
-          background: 'linear-gradient(180deg, var(--cth-cream-100) 0%, var(--cth-cream-200) 100%)',
-          borderBottom: '1px solid var(--cth-ink-300)',
+          height: 38, minHeight: 38,
+          background: 'var(--cth-cream-100)',
+          borderBottom: '1px solid var(--cth-ink-100)',
           display: 'flex',
           alignItems: 'center',
           paddingLeft: 96,
           paddingRight: 12,
-          gap: 12,
+          gap: 10,
           userSelect: 'none'
         }}
       >
@@ -444,25 +453,36 @@ export function App() {
           <img
             src={brandLogo}
             alt="Munder Difflin"
-            style={{ height: 20, width: 'auto', display: 'block' }}
+            style={{ height: 20, width: 'auto', display: 'block', borderRadius: 4 }}
           />
         )}
-        {/* v0.3.7: the version is no longer inert text. It doubles as the
-            update control (check, or open the page of a newer release). */}
         <UpdateBadge />
         <span style={{
           fontFamily: 'var(--cth-font-ui)',
-          fontSize: 13,
+          fontSize: 12,
           color: 'var(--cth-ink-500)'
         }}>
           {config.autoMode ? 'auto mode on' : 'auto mode off'}
         </span>
-        {/* Usage limits: 28 px to match the buttons beside it. It takes the
-            right hand push. */}
         <LimitsChip />
-        {/* v0.3.4: theme + fullscreen live HERE (top right), not buried in the
-            terminal header — and the theme darkens the whole app, terminals
-            included (design/theme.ts + tokens.css dark block). */}
+        <button
+          className="cth-titlebar-nodrag cth-tip"
+          onClick={() => toggleFloorMode()}
+          data-tip={floorModeNow === 'lite' ? 'Switch to Classic 2D Pixi Floor' : 'Switch to Lite Studio Floor'}
+          aria-label="Toggle floor mode"
+          style={{
+            ...TOP_BUTTON,
+            width: 'auto',
+            padding: '0 9px',
+            gap: 5,
+            fontSize: 11.5,
+            fontWeight: 600,
+            background: floorModeNow === 'lite' ? 'var(--cth-brand-soft, var(--cth-cream-200))' : 'var(--cth-cream-200)',
+            color: floorModeNow === 'lite' ? 'var(--cth-accent-text, var(--cth-ink-900))' : 'var(--cth-ink-900)'
+          }}
+        >
+          {floorModeNow === 'lite' ? '⚡ Lite' : '🎮 Pixi'}
+        </button>
         <button
           className="cth-titlebar-nodrag cth-tip"
           onClick={flipTheme}
@@ -472,8 +492,6 @@ export function App() {
         >
           {appThemeNow === 'dark' ? '☀' : '☾'}
         </button>
-        {/* v0.3.4: the IDE button moved to agent level — every agent's header
-            (sidebar detail, god Command Center, fullscreen) carries it. */}
         <button
           className="cth-titlebar-nodrag cth-settings-btn cth-tip"
           onClick={() => window.dispatchEvent(new CustomEvent('cth:open-settings'))}
@@ -483,7 +501,6 @@ export function App() {
         >
           <GearGlyph />
         </button>
-        {/* Focus mode: the one keystroke way into the fullscreen terminal (Esc leaves it). */}
         <button
           className="cth-titlebar-nodrag cth-tip"
           onClick={toggleFocusMode}
@@ -495,24 +512,24 @@ export function App() {
         </button>
       </div>
 
-      {/* Role-glyph symbol defs, injected once. Cross-file <use> does not
-          resolve from file://, which is how Electron serves the packaged
-          renderer, so the sprite has to live in the document. */}
+      {/* Role-glyph symbol defs, injected once. */}
       <GlyphSprite />
 
-      {/* The office is a room: floor, splitter, detail panel, agent strip along
-          the bottom, and the strip is at the bottom because it mirrors the floor
-          above it. */}
+      {/* Main Studio workspace */}
       <div style={{
         flex: 1, minHeight: 0,
         display: 'flex',
-        padding: 16,
+        padding: 12,
         gap: 0
       }}>
         <div style={{ flex: 1, minHeight: 0, minWidth: 0, position: 'relative' }}>
-          <Suspense fallback={<div style={{ width: '100%', height: '100%', background: 'var(--cth-cream-50)' }} />}>
-            <OfficeFloor />
-          </Suspense>
+          {floorModeNow === 'lite' ? (
+            <LiteOfficeFloor />
+          ) : (
+            <Suspense fallback={<div style={{ width: '100%', height: '100%', background: 'var(--cth-cream-50)' }} />}>
+              <OfficeFloor />
+            </Suspense>
+          )}
           <MemoryPanel />
           {agentCount === 0 && godStatus === 'booting' && <MichaelBooting />}
           {agentCount === 0 && godStatus !== 'booting' && (
@@ -623,7 +640,11 @@ export function App() {
 
       {fullscreenAgentId && <FullscreenTerminal config={config} />}
       <IdeShortcut />
-      {ideOpen && <IdePanel />}
+      {ideOpen && (
+        <Suspense fallback={null}>
+          <IdePanel />
+        </Suspense>
+      )}
       <TaskDetailOverlay />
 
       {/* THE OVERLAY SLOT. At the app root and outside the floor region on

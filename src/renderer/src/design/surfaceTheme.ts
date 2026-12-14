@@ -47,9 +47,9 @@ const SURFACE_TOKENS = {
 } as const;
 
 const SURFACE_FALLBACK = {
-  background: '#FCFAF0', foreground: '#1A1320', selectionBackground: '#FFEC99',
-  border: '#A899B5', dim: '#6B5878', gutter: '#FFF8E7', lineHighlight: '#FFF8E7',
-  cursor: '#D96A62'
+  background: '#0E131D', foreground: '#EEF2F8', selectionBackground: '#20293D',
+  border: '#374561', dim: '#7E8DA6', gutter: '#111622', lineHighlight: '#171E2E',
+  cursor: '#818CF8'
 };
 
 export type Surface = Record<keyof typeof SURFACE_TOKENS, string>;
@@ -66,26 +66,22 @@ export interface AnsiSet {
   brightBlue: string; brightMagenta: string; brightCyan: string; brightWhite: string;
 }
 
-/* Office light — the ANSI "white"/"yellow"/bright slots are remapped to readable
-   dark inks: programs that print white or pale-yellow text (expecting a dark
-   terminal) were otherwise invisible on cream. minimumContrastRatio (terminalPool)
-   adjusts per-cell foreground on top of this. */
+/* Office light — readable dark inks on Clean Light Studio */
 const OFFICE_LIGHT: AnsiSet = {
-  black: '#1A1320', red: '#D1453B', green: '#20904B', yellow: '#9C6B00',
-  blue: '#2B6CB0', magenta: '#8A5CF0', cyan: '#1F9C94', white: '#3A2F44',
-  brightBlack: '#6B5878', brightRed: '#E0584E', brightGreen: '#2E9E54',
-  brightYellow: '#B8860B', brightBlue: '#3B7DC4', brightMagenta: '#9B72F2',
-  brightCyan: '#2BA89F', brightWhite: '#1A1320'
+  black: '#0F172A', red: '#DC2626', green: '#059669', yellow: '#B45309',
+  blue: '#2563EB', magenta: '#7C3AED', cyan: '#0891B2', white: '#334155',
+  brightBlack: '#64748B', brightRed: '#EF4444', brightGreen: '#10B981',
+  brightYellow: '#D97706', brightBlue: '#3B82F6', brightMagenta: '#8B5CF6',
+  brightCyan: '#06B6D4', brightWhite: '#0F172A'
 };
 
-/* Office dark — muted: recognisable hues, no fluorescing on the
-   dark ground; brights are one legible step up, not pastels. */
+/* Modern Dark Studio ANSI palette */
 const OFFICE_DARK: AnsiSet = {
-  black: '#222229', red: '#E08C82', green: '#74C096', yellow: '#CFAA57',
-  blue: '#6FB3C4', magenta: '#A896E3', cyan: '#6FB3C4', white: '#DEDBD6',
-  brightBlack: '#96919F', brightRed: '#EBA39C', brightGreen: '#96CDA9',
-  brightYellow: '#E5C87E', brightBlue: '#8FC5D1', brightMagenta: '#C0B3EB',
-  brightCyan: '#8FC5D1', brightWhite: '#EFEDE9'
+  black: '#151C2B', red: '#F87171', green: '#34D399', yellow: '#F5B749',
+  blue: '#38BDF8', magenta: '#A78BFA', cyan: '#2DD4BF', white: '#E2E8F0',
+  brightBlack: '#7E8DA6', brightRed: '#FCA5A5', brightGreen: '#6EE7B7',
+  brightYellow: '#FCD34D', brightBlue: '#7DD3FC', brightMagenta: '#C4B5FD',
+  brightCyan: '#5EEAD4', brightWhite: '#F8FAFC'
 };
 
 const ANSI: Record<AppTheme, AnsiSet> = { light: OFFICE_LIGHT, dark: OFFICE_DARK };

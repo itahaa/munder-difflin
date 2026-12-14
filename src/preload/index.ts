@@ -919,7 +919,7 @@ const api = {
   /** Set or clear one per-agent token ceiling against main's latest config. */
   /** Create (no id) or update (id) one custom avatar. Main validates the
    *  recipe and merges against the config on disk; resolves to the full config. */
-  saveAvatar: (input: { id?: string; name: string; recipe: AvatarRecipe }): Promise<HarnessConfig> =>
+  saveAvatar: (input: { id?: string; name: string; recipe?: AvatarRecipe; imageDataUrl?: string }): Promise<HarnessConfig> =>
     ipcRenderer.invoke('config:saveAvatar', input),
   deleteAvatar: (id: string): Promise<HarnessConfig> =>
     ipcRenderer.invoke('config:deleteAvatar', id),

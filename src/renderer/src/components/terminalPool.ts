@@ -27,6 +27,7 @@ import {
 } from '@shared/terminalPaths';
 import { confirmedTerminalLine, createTerminalMouseLinkGate, rangesOverlap } from '@shared/terminalBufferLinks';
 import { ownerOfPath } from '@/ide/ownerOfPath';
+import { isLiteMode } from '@/design/performance';
 import {
   createTerminalRecoveryState,
   normalizePtyChunk,
@@ -166,9 +167,9 @@ export function acquireTerminal(ptyId: string, theme?: ThemeMap, fontSize = 14):
     fontFamily: '"JetBrains Mono", "SF Mono", Menlo, monospace',
     fontSize,
     lineHeight: 1.0,
-    cursorBlink: true,
+    cursorBlink: !isLiteMode(),
     cursorStyle: 'block',
-    scrollback: 100000,
+    scrollback: isLiteMode() ? 5000 : 25000,
     // Guarantee legible text no matter what colors a running program sets.
     // When a program paints a coloured cell background (e.g. a git-diff add line
     // with a green bg, or a yellow-highlighted line) while leaving the default
@@ -928,12 +929,9 @@ export function dismissTerminalPicker(ptyId: string): void {
  *  rather than leave a black terminal. */
 function leaseWebglRenderer(entry: TerminalEntry): void {
   if (entry.webgl) return;
-  // Arabic mode wants the DOM renderer ON PURPOSE: rows become real text nodes,
-  // so the browser's own engine does shaping and (with the CSS in
-  // design/global.css) bidi — what the WebGL cell painter structurally cannot
-  // (xterm.js has no bidi: xtermjs/xterm.js#701). Skipping the lease IS the
-  // feature, not a fallback.
-  if (isArabicTerminalEnabled()) return;
+  // Arabic mode wants the DOM renderer ON PURPOSE, and Lite Mode skips WebGL
+  // contexts entirely so terminals consume minimal GPU/RAM.
+  if (isArabicTerminalEnabled() || isLiteMode()) return;
   try {
     const webgl = new WebglAddon();
     webgl.onContextLoss(() => {

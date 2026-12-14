@@ -29,7 +29,8 @@ import { planHalloween } from './seasonPlan';
 import { SeasonDecor } from './SeasonDecor';
 import { floorActionWord } from '@shared/floorActionWord';
 import type { TFunction } from 'i18next';
-import { floorPaused, applyFloorPause, drawOnceWhilePaused, drawSettledWhilePaused, FLOOR_MAX_FPS } from './floorPause';
+import { floorPaused, applyFloorPause, drawOnceWhilePaused, drawSettledWhilePaused, FLOOR_MAX_FPS, FLOOR_LITE_MAX_FPS } from './floorPause';
+import { isLiteMode } from '@/design/performance';
 
 // The map, tileset atlases, desk-claim order, errand spots, coffee-economy
 // tiles, prop anchors, monitor gids and palette all come from OFFICE_THEME
@@ -1894,7 +1895,7 @@ export function OfficeFloor() {
       // (see Camera.update and Character.updateWalk). Without those a capped floor
       // would take five seconds to settle its fit after a window resize instead of
       // 1.6, and its characters would walk at 83% speed.
-      app.ticker.maxFPS = FLOOR_MAX_FPS;
+      app.ticker.maxFPS = isLiteMode() ? FLOOR_LITE_MAX_FPS : FLOOR_MAX_FPS;
       // init() is async: the floor may already be behind a fullscreen terminal
       // or in a hidden window by the time we get here, and app.init() starts the
       // ticker itself (and attaching the canvas puts Pixi's event listener on

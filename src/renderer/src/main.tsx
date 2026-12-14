@@ -15,6 +15,7 @@ import './i18n';
 // dresses the cast from the very first portrait.
 import './design/season';
 import { startWindowControls } from './design/windowChrome';
+import { isLiteMode } from './design/performance';
 import { WindowDragStrip } from './components/WindowDragStrip';
 
 const favicon = document.createElement('link');
@@ -69,7 +70,10 @@ document.body.appendChild(noticeRoot);
 createRoot(noticeRoot).render(<><RecoveryNotice /><IntegrityBanner /></>);
 
 // The season's decorations get their own root, so they sit over every screen without the app tree knowing about them.
-const seasonRoot = document.createElement('div');
-seasonRoot.id = 'cth-season';
-document.body.appendChild(seasonRoot);
-createRoot(seasonRoot).render(<HalloweenLayer />);
+// Skipped in Lite Mode to keep background DOM animations off.
+if (!isLiteMode()) {
+  const seasonRoot = document.createElement('div');
+  seasonRoot.id = 'cth-season';
+  document.body.appendChild(seasonRoot);
+  createRoot(seasonRoot).render(<HalloweenLayer />);
+}

@@ -69,3 +69,4 @@ export function drawSettledWhilePaused(ticker: { update(): void; maxFPS: number 
  *  SPEED: after the motion fixes (Character.updateWalk, Camera.update) every
  *  thing covers the same ground per second, just in fewer steps. */
 export const FLOOR_MAX_FPS = 30;
+export const FLOOR_LITE_MAX_FPS = 12;

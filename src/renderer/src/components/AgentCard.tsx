@@ -96,27 +96,22 @@ export function AgentCard({
   // IDENTITY and SELECTION are two different things: god is marked by its
   // SURFACE, everyone shares the same 1px panel border, and selection is one
   // accent-independent ring, identical on every card, god included.
-  const selectionRing = selected ? '0 0 0 2px var(--cth-ink-900)' : '';
+  const selectionRing = selected ? `0 0 0 2px var(--cth-${accent})` : '';
   const lift = (isGod ? -2 : 0) - (hover ? 1 : 0) - (selected ? 1 : 0);
   const godSurface: React.CSSProperties = isGod
     ? { background: `var(--cth-${accent}-light)`, boxShadow: `inset 0 0 0 1px var(--cth-${accent})` }
     : {};
   const dropShadow = isGod
-    ? `2px 3px 0 0 rgba(26,19,32,${hover ? 0.2 : 0.14})`
-    : (hover ? '1px 2px 0 0 rgba(26,19,32,0.12)' : 'none');
+    ? `0 4px 12px rgba(0, 0, 0, ${hover ? 0.28 : 0.18})`
+    : (hover ? '0 3px 10px rgba(0, 0, 0, 0.18)' : 'none');
   const outerShadow = [selectionRing, dropShadow === 'none' ? '' : dropShadow].filter(Boolean).join(', ') || 'none';
 
-  // The gauge is the classic 0..8 `progress`; the percent is the session's own
-  // arithmetic. Null means no session.
   const pct = contextPercent(contextTokens, contextLimit);
   const segments = pct !== null ? segmentsOf(pct) : Math.min(8, Math.max(0, progress));
   const gaugeTitle = pct !== null ? t('agentRow.contextTitle', { pct }) : t('agentCard.contextGaugeTitle');
   const engine = ENGINE_NAME[provider ?? 'claude'];
   const word = modelWord(provider, model) ?? t('fullscreenTerminal.cliDefault');
   const crashed = exit?.verdict === 'crashed';
-  // The live line: the ticket id, then what the agent is doing now, or the
-  // ticket's title while it says nothing, or its status word (a waiting agent
-  // with nothing to say is waiting, not idle). A dead agent says so.
   const liveText = exit
     ? `${crashed ? t('agentRow.crashed') : exit.verdict === 'finished' ? t('agentRow.finished') : t('agentRow.stopped')} · ${exit.exitCode !== undefined ? `exit ${exit.exitCode}` : exit.signal !== undefined ? `signal ${exit.signal}` : ''}`.replace(/ · $/, '')
     : (status !== 'idle' && action) ? actionWords(action, t) : (ticketTitle || (action && actionWords(action, t)) || t(labelKeyByStatus[status]));
@@ -145,59 +140,55 @@ export function AgentCard({
         width: CARD_W, minWidth: CARD_W, height: CARD_H,
         padding: 0, border: 'none', background: 'transparent', cursor: 'pointer', textAlign: 'left',
         position: 'relative',
+        borderRadius: 'var(--cth-radius-md, 10px)',
         transform: lift ? `translateY(${lift}px)` : 'none',
         boxShadow: outerShadow,
-        transition: 'transform 90ms steps(2, end), box-shadow 90ms steps(2, end)'
+        transition: 'transform 120ms ease, box-shadow 120ms ease'
       }}
     >
       <PixelPanel
         variant="default"
-        style={{ height: '100%', padding: '6px 8px 8px', ...godSurface }}
+        style={{ height: '100%', padding: '7px 9px 8px', ...godSurface }}
         noPadding
       >
-        <div style={{ display: 'flex', gap: 8, height: '100%' }}>
-          {/* Portrait tile — vertically centred so the card reads calm and even. */}
+        <div style={{ display: 'flex', gap: 9, height: '100%' }}>
+          {/* Square avatar tile */}
           <div style={{
-            width: 36, height: 56, alignSelf: 'center',
+            width: 44, height: 44, alignSelf: 'center',
+            borderRadius: 10,
             background: isGod ? 'var(--cth-paper-100)' : `var(--cth-${accent}-light)`,
             boxShadow: `inset 0 0 0 1px var(--cth-ink-${isGod ? '300' : '100'})`,
             display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden',
             flexShrink: 0
           }}>
-            <SpritePortrait character={character} size={36} />
+            <SpritePortrait character={character} size={40} rounded={8} />
           </div>
           <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
             {/* Line 1: name, BOSS, 1:1, the status chip. */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, height: 14 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, height: 16 }}>
               {onRename ? (
-                <AgentNameEditor name={name} onCommit={onRename} uppercase fontSize={8} editRequest={editRequest} pencil={false} />
+                <AgentNameEditor name={name} onCommit={onRename} fontSize={11.5} editRequest={editRequest} pencil={false} />
               ) : (
                 <span style={{
-                  fontFamily: 'var(--cth-font-display)', fontSize: 8, lineHeight: '13px',
+                  fontFamily: 'var(--cth-font-display)', fontSize: 11.5, fontWeight: 600, lineHeight: '15px',
                   color: 'var(--cth-ink-900)', flex: 1, minWidth: 0,
                   whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis'
-                }}>{name.toUpperCase()}</span>
+                }}>{name}</span>
               )}
               {isGod && (
                 <span data-boss style={{
-                  fontFamily: 'var(--cth-font-display)', fontSize: 7, lineHeight: '11px',
-                  background: `var(--cth-${accent})`, color: 'var(--cth-ink-900)',
-                  padding: '1px 4px 0', flexShrink: 0
+                  fontFamily: 'var(--cth-font-ui)', fontSize: 9.5, fontWeight: 700, lineHeight: '13px',
+                  background: `var(--cth-${accent})`, color: '#0B0E14',
+                  borderRadius: 999, padding: '1px 5px', flexShrink: 0
                 }}>{t('agentCard.boss')}</span>
               )}
               {onHold && (
                 <span data-hold title={t('agentRow.oneOnOne')} style={{
-                  fontSize: 9, lineHeight: '12px', padding: '0 3px', flexShrink: 0,
+                  fontSize: 9, lineHeight: '12px', padding: '0 4px', borderRadius: 4, flexShrink: 0,
                   background: 'var(--cth-cream-100)', boxShadow: 'inset 0 0 0 1px var(--cth-ink-100)', color: 'var(--cth-ink-500)'
                 }}>1:1</span>
               )}
-              {/* flexShrink:0: the chip is a fixed 2-to-5 character thing; when
-                  it was allowed to shrink, the browser resolved the overflow by
-                  eating the NAME instead. */}
-              {/* The chip at card scale: the orchestrator's row holds NAME, BOSS
-                  and the chip in 176px, and the chip's default padding took
-                  the name down to "MICHA…". Same chip, tighter box. */}
-              <PixelBadge status={typing ? 'typing' : status} style={{ flexShrink: 0, marginLeft: 'auto', padding: '1px 5px 0', gap: 4, fontSize: 10.5, lineHeight: '14px' }} />
+              <PixelBadge status={typing ? 'typing' : status} style={{ flexShrink: 0, marginInlineStart: 'auto', padding: '1px 6px', gap: 4, fontSize: 10.5, lineHeight: '14px' }} />
             </div>
             {/* Line 2: engine tile, model, context percent. */}
             <div data-engine-line style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, height: 14, fontSize: 10.5, color: 'var(--cth-ink-500)' }}>

@@ -40,6 +40,7 @@ import { canDeliverToAgent, canSendNowMidTurn, deliverWithAcknowledgement, promp
 import { forgetExitedTerminals } from '../../../shared/openQuestion';
 import { openQuestions } from '@/store/openQuestions';
 import { OFFICE_CAST, DEFAULT_CHARACTER } from '@/scene/office/castRoster';
+import { isLiteMode } from '@/design/performance';
 import { terminalWorkOrderPrompt } from '../../../shared/terminalWorkOrder';
 
 const GOD_ID = 'god';
@@ -487,7 +488,7 @@ export function useHive(config: HarnessConfig | null): void {
       }
     }).catch(() => {}); };
     read();
-    const timer = setInterval(read, 2000);
+    const timer = setInterval(read, isLiteMode() ? 4500 : 2000);
     return () => { stopped = true; clearInterval(timer); };
   }, [config?.onboardingComplete]);
 
@@ -938,7 +939,7 @@ export function useHive(config: HarnessConfig | null): void {
           updateAgent(a.id, { status: 'idle', action: 'idle', carrying: undefined });
         }
       }
-    }, QUIESCE_POLL_MS);
+    }, isLiteMode() ? 8000 : QUIESCE_POLL_MS);
     return () => clearInterval(iv);
   }, [config?.onboardingComplete]);
 
@@ -1007,7 +1008,7 @@ export function useHive(config: HarnessConfig | null): void {
           }
         } catch { /* ignore */ }
       }
-    }, 4000);
+    }, isLiteMode() ? 7000 : 4000);
     return () => clearInterval(iv);
   }, [config?.onboardingComplete]);
 
@@ -1399,7 +1400,7 @@ export function useHive(config: HarnessConfig | null): void {
       debounce = setTimeout(() => { debounce = null; flush(); }, 200);
     };
     const unsub = useStore.subscribe(schedule);
-    const iv = setInterval(flush, 3000);
+    const iv = setInterval(flush, isLiteMode() ? 5000 : 3000);
     schedule();
     return () => { unsub(); if (debounce) clearTimeout(debounce); clearInterval(iv); };
   }, [config?.onboardingComplete]);

@@ -810,15 +810,14 @@ export const SidebarRow = memo(function SidebarRow({
         }}
       >
         <div style={{
-          width: scale.portrait, height: Math.round(scale.portrait * 1.3), flexShrink: 0,
+          width: scale.portrait, height: scale.portrait, flexShrink: 0,
           background: `var(--cth-${agent.accent}-light)`,
           boxShadow: 'inset 0 0 0 1px var(--cth-ink-300)',
-          // Anchor the sprite's TOP: the portrait is taller than this tile, and
-          // bottom-anchoring cropped the head — crop feet, not face (v0.3.4).
-          display: 'flex', alignItems: 'flex-start', justifyContent: 'center',
+          borderRadius: 8,
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
           overflow: 'hidden'
         }}>
-          <SpritePortrait character={agent.character} scale={scale.portraitScale} />
+          <SpritePortrait character={agent.character} size={scale.portrait} />
         </div>
         <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 }}>
           {/* Line 1: name, BOSS, 1:1, the status chip */}

@@ -18,10 +18,12 @@ import type { IntegrationRecord } from '../shared/integrations';
 import type { SlackMode, SlackTriage } from '../shared/slackMode';
 import {
   type CustomAvatar,
+  DEFAULT_PHOTO_RECIPE,
   MAX_CUSTOM_AVATARS,
   newCustomAvatarId,
   normalizeCustomAvatar,
   normalizeRecipe,
+  sanitizeAvatarImageDataUrl,
   sanitizeAvatarName
 } from '../shared/avatars';
 import { DEFAULT_RESPONSE_STYLE, normalizeResponseStyle } from '../shared/responseStyle';
@@ -1155,21 +1157,40 @@ export function setAgentCustomMcp(agentId: unknown, name: unknown, server: unkno
 export function saveAvatar(input: unknown): HarnessConfig {
   if (!input || typeof input !== 'object') throw new Error('invalid avatar');
   const a = input as Record<string, unknown>;
-  const recipe = normalizeRecipe(a.recipe);
-  if (!recipe) throw new Error('invalid avatar');
-  const name = sanitizeAvatarName(a.name) || 'Avatar';
+  const imageDataUrl = sanitizeAvatarImageDataUrl(a.imageDataUrl);
   const current = readWhole();
   const list = sanitizeAvatars(current.avatars);
   const now = new Date().toISOString();
+  const name = sanitizeAvatarName(a.name) || 'Avatar';
   if (a.id !== undefined) {
     const i = list.findIndex((x) => x.id === a.id);
     if (i < 0) throw new Error('unknown avatar');
-    list[i] = { ...list[i], name, recipe, updatedAt: now };
+    const clearPhoto = a.imageDataUrl === null || a.imageDataUrl === '';
+    const nextImage = clearPhoto ? undefined : (imageDataUrl ?? list[i].imageDataUrl);
+    const recipe = normalizeRecipe(a.recipe ?? list[i].recipe ?? (nextImage ? DEFAULT_PHOTO_RECIPE : null));
+    if (!recipe) throw new Error('invalid avatar');
+    list[i] = {
+      ...list[i],
+      name,
+      recipe,
+      ...(nextImage ? { imageDataUrl: nextImage } : {}),
+      updatedAt: now
+    };
+    if (clearPhoto) delete list[i].imageDataUrl;
   } else {
     if (list.length >= MAX_CUSTOM_AVATARS) throw new Error('avatar limit');
+    const recipe = normalizeRecipe(a.recipe ?? (imageDataUrl ? DEFAULT_PHOTO_RECIPE : null));
+    if (!recipe) throw new Error('invalid avatar');
     let id = newCustomAvatarId();
     while (list.some((x) => x.id === id)) id = newCustomAvatarId();
-    list.push({ id, name, recipe, createdAt: now, updatedAt: now });
+    list.push({
+      id,
+      name,
+      recipe,
+      ...(imageDataUrl ? { imageDataUrl } : {}),
+      createdAt: now,
+      updatedAt: now
+    });
   }
   return saved({ ...current, avatars: list });
 }

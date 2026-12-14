@@ -14,6 +14,7 @@ import type { HiveTask } from './TasksKanban';
 import { type HarnessConfig } from '@/store/config';
 import { useRestoreTeam } from '@/hooks/useRestoreTeam';
 import { useRtl } from '@/i18n/useDirection';
+import { isLiteMode } from '@/design/performance';
 
 export interface AgentStripProps {
   /** Needed to rebuild a spawn command when a restorable agent predates the
@@ -93,22 +94,19 @@ export function AgentStrip({ config }: AgentStripProps) {
   // Each worker's actively-DOING ledger tasks, from the one shared ledger
   // poll (store/taskLedger.ts) — rendered as a sticky note on the avatar
   // card (click → task detail). The strip used to run a poll of its own.
-  const { tasks } = useTaskLedger(5000);
+  const { tasks } = useTaskLedger(isLiteMode() ? 10000 : 5000);
 
   return (
     <div data-agent-strip style={{
       display: 'flex',
-      gap: 12,
-      padding: '14px 16px',
+      gap: 10,
+      padding: '12px 14px',
       overflowX: 'auto',
       overflowY: 'hidden',
-      borderTop: '1px solid var(--cth-ink-300)',
-      background: 'var(--cth-cream-200)',
-      // Tall enough for the god card to stand proud of the row (it's taller and
-      // rides a drop shadow) plus the hover-lift on every card, without clipping.
-      // 0.5.3: the card is 92 tall (Pam's Classic cards), the dock 124.
-      height: CARD_H + 32,
-      minHeight: CARD_H + 32,
+      borderTop: '1px solid var(--cth-ink-100)',
+      background: 'var(--cth-cream-100)',
+      height: CARD_H + 28,
+      minHeight: CARD_H + 28,
       alignItems: 'center'
     }}>
       {/* One memoised entry per agent (0.5.3, Pam's audit): the entry reads

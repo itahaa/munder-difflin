@@ -1,0 +1,3245 @@
+From 829ddd7ca297232e2bec6ef3cc0d94680e00edcb Mon Sep 17 00:00:00 2001
+From: Antigravity <noreply@github.com>
+Date: Mon, 14 Dec 2026 11:53:22 +0000
+Subject: [PATCH] feat: Lite Studio mode, Modern Dark UI, team SVG avatars &
+ photo upload
+
+---
+ src/main/config.ts                            |  31 +-
+ src/main/index.ts                             |   4 +-
+ src/preload/index.ts                          |   2 +-
+ src/renderer/index.html                       |  14 +-
+ src/renderer/src/App.tsx                      |  91 ++--
+ src/renderer/src/components/AgentCard.tsx     |  49 +-
+ .../src/components/AgentDetailPanel.tsx       |  11 +-
+ src/renderer/src/components/AgentStrip.tsx    |  18 +-
+ .../src/components/CharacterPicker.tsx        | 236 +++++++--
+ .../src/components/CommandCenterPanel.tsx     |  16 +-
+ .../src/components/FullscreenTerminal.tsx     |   9 +-
+ src/renderer/src/components/HivePicker.tsx    |   4 +-
+ src/renderer/src/components/ModernAvatars.tsx | 345 ++++++++++++
+ .../src/components/OnboardingWizard.tsx       |   4 +-
+ src/renderer/src/components/PixelBadge.tsx    |  22 +-
+ src/renderer/src/components/PixelButton.tsx   |  58 +--
+ src/renderer/src/components/PixelPanel.tsx    |  29 +-
+ src/renderer/src/components/SettingsModal.tsx |  48 ++
+ .../src/components/SpritePortrait.tsx         |  89 ++--
+ src/renderer/src/components/terminalPool.ts   |  14 +-
+ src/renderer/src/design/global.css            | 123 ++---
+ src/renderer/src/design/performance.ts        |  90 ++++
+ src/renderer/src/design/surfaceTheme.ts       |  34 +-
+ src/renderer/src/design/theme.ts              |   2 +-
+ src/renderer/src/design/tokens.css            | 303 +++++------
+ src/renderer/src/design/tokens.ts             |   6 +-
+ src/renderer/src/hooks/useHive.ts             |   9 +-
+ src/renderer/src/main.tsx                     |  12 +-
+ .../src/scene/office/LiteOfficeFloor.tsx      | 491 ++++++++++++++++++
+ src/renderer/src/scene/office/OfficeFloor.tsx |   5 +-
+ src/renderer/src/scene/office/castRoster.ts   |  36 +-
+ src/renderer/src/scene/office/floorPause.ts   |   1 +
+ src/shared/avatars.ts                         |  35 +-
+ 33 files changed, 1675 insertions(+), 566 deletions(-)
+ create mode 100644 src/renderer/src/components/ModernAvatars.tsx
+ create mode 100644 src/renderer/src/design/performance.ts
+ create mode 100644 src/renderer/src/scene/office/LiteOfficeFloor.tsx
+
+diff --git a/src/main/config.ts b/src/main/config.ts
+index e68933290..c4eab57d1 100644
+--- a/src/main/config.ts
++++ b/src/main/config.ts
+@@ -18,10 +18,12 @@ import type { IntegrationRecord } from '../shared/integrations';
+ import type { SlackMode, SlackTriage } from '../shared/slackMode';
+ import {
+   type CustomAvatar,
++  DEFAULT_PHOTO_RECIPE,
+   MAX_CUSTOM_AVATARS,
+   newCustomAvatarId,
+   normalizeCustomAvatar,
+   normalizeRecipe,
++  sanitizeAvatarImageDataUrl,
+   sanitizeAvatarName
+ } from '../shared/avatars';
+ import { DEFAULT_RESPONSE_STYLE, normalizeResponseStyle } from '../shared/responseStyle';
+@@ -1155,21 +1157,40 @@ export function setAgentCustomMcp(agentId: unknown, name: unknown, server: unkno
+ export function saveAvatar(input: unknown): HarnessConfig {
+   if (!input || typeof input !== 'object') throw new Error('invalid avatar');
+   const a = input as Record<string, unknown>;
+-  const recipe = normalizeRecipe(a.recipe);
+-  if (!recipe) throw new Error('invalid avatar');
+-  const name = sanitizeAvatarName(a.name) || 'Avatar';
++  const imageDataUrl = sanitizeAvatarImageDataUrl(a.imageDataUrl);
+   const current = readWhole();
+   const list = sanitizeAvatars(current.avatars);
+   const now = new Date().toISOString();
++  const name = sanitizeAvatarName(a.name) || 'Avatar';
+   if (a.id !== undefined) {
+     const i = list.findIndex((x) => x.id === a.id);
+     if (i < 0) throw new Error('unknown avatar');
+-    list[i] = { ...list[i], name, recipe, updatedAt: now };
++    const clearPhoto = a.imageDataUrl === null || a.imageDataUrl === '';
++    const nextImage = clearPhoto ? undefined : (imageDataUrl ?? list[i].imageDataUrl);
++    const recipe = normalizeRecipe(a.recipe ?? list[i].recipe ?? (nextImage ? DEFAULT_PHOTO_RECIPE : null));
++    if (!recipe) throw new Error('invalid avatar');
++    list[i] = {
++      ...list[i],
++      name,
++      recipe,
++      ...(nextImage ? { imageDataUrl: nextImage } : {}),
++      updatedAt: now
++    };
++    if (clearPhoto) delete list[i].imageDataUrl;
+   } else {
+     if (list.length >= MAX_CUSTOM_AVATARS) throw new Error('avatar limit');
++    const recipe = normalizeRecipe(a.recipe ?? (imageDataUrl ? DEFAULT_PHOTO_RECIPE : null));
++    if (!recipe) throw new Error('invalid avatar');
+     let id = newCustomAvatarId();
+     while (list.some((x) => x.id === id)) id = newCustomAvatarId();
+-    list.push({ id, name, recipe, createdAt: now, updatedAt: now });
++    list.push({
++      id,
++      name,
++      recipe,
++      ...(imageDataUrl ? { imageDataUrl } : {}),
++      createdAt: now,
++      updatedAt: now
++    });
+   }
+   return saved({ ...current, avatars: list });
+ }
+diff --git a/src/main/index.ts b/src/main/index.ts
+index f027cbd6f..412c0496c 100644
+--- a/src/main/index.ts
++++ b/src/main/index.ts
+@@ -4208,7 +4208,7 @@ if (gotInstanceLock) {
+ const WINDOW_BAR_HEIGHT = 38;
+ function windowFrame(): Pick<Electron.BrowserWindowConstructorOptions, 'titleBarStyle' | 'titleBarOverlay'> {
+   if (process.platform === 'darwin') return { titleBarStyle: 'hiddenInset' };
+-  return { titleBarStyle: 'hidden', titleBarOverlay: { color: '#FFFDF5', symbolColor: '#3D2E4A', height: WINDOW_BAR_HEIGHT } };
++  return { titleBarStyle: 'hidden', titleBarOverlay: { color: '#111622', symbolColor: '#B6C2D6', height: WINDOW_BAR_HEIGHT } };
+ }
+ /** Off the Mac, the menu row is never drawn (a Linux window would draw it under the hidden title bar); the menu
+  *  stays the application's, so its shortcuts still work, and opens from our bar. */
+@@ -4235,7 +4235,7 @@ function createWindow(opts: { floor?: boolean } = {}): BrowserWindow {
+     minWidth: MIN_WIN.width,
+     minHeight: MIN_WIN.height,
+     title: officeTitle(),
+-    backgroundColor: '#FFF8E7',
++    backgroundColor: '#0B0E14',
+     ...windowFrame(),
+     show: false,
+     webPreferences: {
+diff --git a/src/preload/index.ts b/src/preload/index.ts
+index 43e36760c..ae6b4a103 100644
+--- a/src/preload/index.ts
++++ b/src/preload/index.ts
+@@ -919,7 +919,7 @@ const api = {
+   /** Set or clear one per-agent token ceiling against main's latest config. */
+   /** Create (no id) or update (id) one custom avatar. Main validates the
+    *  recipe and merges against the config on disk; resolves to the full config. */
+-  saveAvatar: (input: { id?: string; name: string; recipe: AvatarRecipe }): Promise<HarnessConfig> =>
++  saveAvatar: (input: { id?: string; name: string; recipe?: AvatarRecipe; imageDataUrl?: string }): Promise<HarnessConfig> =>
+     ipcRenderer.invoke('config:saveAvatar', input),
+   deleteAvatar: (id: string): Promise<HarnessConfig> =>
+     ipcRenderer.invoke('config:deleteAvatar', id),
+diff --git a/src/renderer/index.html b/src/renderer/index.html
+index 5fd5a4b2c..8d5a9f4fb 100644
+--- a/src/renderer/index.html
++++ b/src/renderer/index.html
+@@ -15,17 +15,17 @@
+       #cth-splash {
+         position: fixed; inset: 0; display: flex; flex-direction: column;
+         align-items: center; justify-content: center; gap: 14px;
+-        background: #FFF8E7; color: #1A1320;
++        background: #0B0E14; color: #EEF2F8;
+         font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+       }
+       #cth-splash .mk {
+-        display: grid; place-items: center; width: 56px; height: 56px;
+-        background: #6E1423; color: #F4F1EA; border: 4px solid #4A0D17;
+-        font-family: "Press Start 2P", monospace; font-size: 16px; letter-spacing: -2px;
+-        box-shadow: 4px 4px 0 rgba(26,19,32,0.25);
++        display: grid; place-items: center; width: 56px; height: 56px; border-radius: 14px;
++        background: #6366F1; color: #FFFFFF; border: 1px solid #818CF8;
++        font-family: "Inter", sans-serif; font-weight: 700; font-size: 18px;
++        box-shadow: 0 8px 24px rgba(99, 102, 241, 0.35);
+       }
+-      #cth-splash .title { font-family: "Press Start 2P", monospace; font-size: 13px; }
+-      #cth-splash .hint { font-size: 15px; color: #6B5878; }
++      #cth-splash .title { font-family: "Inter", sans-serif; font-weight: 700; font-size: 14px; letter-spacing: 0.08em; }
++      #cth-splash .hint { font-size: 13px; color: #7E8DA6; }
+     </style>
+   </head>
+   <body>
+diff --git a/src/renderer/src/App.tsx b/src/renderer/src/App.tsx
+index 76ab19acd..a9e2b2064 100644
+--- a/src/renderer/src/App.tsx
++++ b/src/renderer/src/App.tsx
+@@ -28,6 +28,8 @@ import { DegradedToast } from '@/components/DegradedToast';
+ import { ToastHost } from '@/components/ToastHost';
+ import { UpdateBadge } from '@/components/UpdateBadge';
+ import { useAppTheme, toggleAppTheme } from '@/design/theme';
++import { useFloorMode, toggleFloorMode } from '@/design/performance';
++import { LiteOfficeFloor } from '@/scene/office/LiteOfficeFloor';
+ import { normalizeSeason, setSeason } from '@/design/season';
+ import { GlyphSprite } from '@/components/RoleGlyph';
+ import { LimitsChip } from '@/components/limits/LimitsChip';
+@@ -41,7 +43,6 @@ import { acquireTerminal, answerTerminalProbe, notifyThemeChangeAll } from '@/co
+ import { markHiveOpen } from '@/components/crashReload';
+ import { FullscreenTerminal } from '@/components/FullscreenTerminal';
+ import { TaskDetailOverlay } from '@/components/TaskDetailOverlay';
+-import { IdePanel } from '@/ide/IdePanel';
+ import { IdeShortcut } from '@/ide/IdeShortcut';
+ import { AppOverlaySlot } from '@/components/AppSlots';
+ import brandLogo from '@brand/logo.png?url';
+@@ -55,6 +56,11 @@ const OfficeFloor = lazy(async () => ({
+   default: (await import('@/scene/office/OfficeFloor')).OfficeFloor
+ }));
+ 
++/* Monaco Editor (~12 MB) is loaded lazily only when the user opens the IDE. */
++const IdePanel = lazy(async () => ({
++  default: (await import('@/ide/IdePanel')).IdePanel
++}));
++
+ /** Restored agents come back marked with this action until their session
+  *  answers (store.ts); the boot overlay counts them. */
+ const RECONNECTING = 'reconnecting…';
+@@ -76,7 +82,7 @@ function BootOverlay({ onboardingComplete }: { onboardingComplete: boolean | und
+       style={{
+         position: 'fixed', inset: 0, zIndex: 800,
+         display: 'flex', alignItems: 'center', justifyContent: 'center',
+-        background: 'rgba(26, 19, 32, 0.35)', backdropFilter: 'blur(6px)'
++        background: 'rgba(11, 14, 20, 0.55)', backdropFilter: 'blur(8px)'
+       }}
+     >
+       <div style={{ width: 360 }}>
+@@ -84,7 +90,7 @@ function BootOverlay({ onboardingComplete }: { onboardingComplete: boolean | und
+           <div style={{ padding: 20, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 14 }}>
+             <div style={{ display: 'flex', gap: 6 }}>
+               {[0, 1, 2, 3].map((i) => (
+-                <span key={i} style={{ width: 14, height: 14, background: '#6E1423', boxShadow: 'var(--cth-shadow-hard)', animation: 'cth-blink 1s steps(1, end) infinite', animationDelay: `${i * 0.2}s` }} />
++                <span key={i} style={{ width: 12, height: 12, borderRadius: 4, background: 'var(--cth-brand, #6366F1)', animation: 'cth-blink 1s steps(1, end) infinite', animationDelay: `${i * 0.2}s` }} />
+               ))}
+             </div>
+             <p style={{ margin: 0, fontSize: 13, lineHeight: '20px', textAlign: 'center', color: 'var(--cth-ink-700)' }}>
+@@ -114,7 +120,7 @@ function BootClock() {
+ /** App still waiting for its config. A blank page; the start loader stays over it. */
+ function BootHold() {
+   useLayoutEffect(holdForRecords, []);
+-  return <div style={{ width: '100vw', height: '100vh', background: 'var(--cth-cream-100)' }} />;
++  return <div style={{ width: '100vw', height: '100vh', background: 'var(--cth-cream-50)' }} />;
+ }
+ 
+ /** The focus mode toggle: the fullscreen terminal for the selected agent,
+@@ -131,10 +137,12 @@ function toggleFocusMode(): void {
+ const TOP_BUTTON: CSSProperties = {
+   display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+   width: 28, height: 28, padding: 0,
+-  background: 'var(--cth-paper-100)',
+-  boxShadow: 'inset 0 0 0 1px var(--cth-ink-300)',
++  background: 'var(--cth-cream-200)',
++  boxShadow: 'inset 0 0 0 1px var(--cth-ink-100)',
++  borderRadius: 7,
+   border: 'none', cursor: 'pointer',
+-  color: 'var(--cth-ink-900)'
++  color: 'var(--cth-ink-900)',
++  transition: 'background 120ms ease, box-shadow 120ms ease'
+ };
+ 
+ export function App() {
+@@ -154,6 +162,7 @@ export function App() {
+   const godStatus = useStore(s => s.godStatus);
+   const fullscreenAgentId = useStore(s => s.fullscreenAgentId);
+   const appThemeNow = useAppTheme();
++  const floorModeNow = useFloorMode();
+   const flipTheme = () => {
+     const next = toggleAppTheme();
+     // Tell every RUNNING program the theme flipped. xterm repaints its own
+@@ -425,16 +434,16 @@ export function App() {
+       <div
+         ref={windowBarRef}
+         className="cth-titlebar-drag cth-window-bar cth-window-bar-flat"
+-        data-window-bar-color="var(--cth-cream-200)"
++        data-window-bar-color="var(--cth-cream-100)"
+         style={{
+-          height: 36, minHeight: 36,
+-          background: 'linear-gradient(180deg, var(--cth-cream-100) 0%, var(--cth-cream-200) 100%)',
+-          borderBottom: '1px solid var(--cth-ink-300)',
++          height: 38, minHeight: 38,
++          background: 'var(--cth-cream-100)',
++          borderBottom: '1px solid var(--cth-ink-100)',
+           display: 'flex',
+           alignItems: 'center',
+           paddingLeft: 96,
+           paddingRight: 12,
+-          gap: 12,
++          gap: 10,
+           userSelect: 'none'
+         }}
+       >
+@@ -444,25 +453,36 @@ export function App() {
+           <img
+             src={brandLogo}
+             alt="Munder Difflin"
+-            style={{ height: 20, width: 'auto', display: 'block' }}
++            style={{ height: 20, width: 'auto', display: 'block', borderRadius: 4 }}
+           />
+         )}
+-        {/* v0.3.7: the version is no longer inert text. It doubles as the
+-            update control (check, or open the page of a newer release). */}
+         <UpdateBadge />
+         <span style={{
+           fontFamily: 'var(--cth-font-ui)',
+-          fontSize: 13,
++          fontSize: 12,
+           color: 'var(--cth-ink-500)'
+         }}>
+           {config.autoMode ? 'auto mode on' : 'auto mode off'}
+         </span>
+-        {/* Usage limits: 28 px to match the buttons beside it. It takes the
+-            right hand push. */}
+         <LimitsChip />
+-        {/* v0.3.4: theme + fullscreen live HERE (top right), not buried in the
+-            terminal header — and the theme darkens the whole app, terminals
+-            included (design/theme.ts + tokens.css dark block). */}
++        <button
++          className="cth-titlebar-nodrag cth-tip"
++          onClick={() => toggleFloorMode()}
++          data-tip={floorModeNow === 'lite' ? 'Switch to Classic 2D Pixi Floor' : 'Switch to Lite Studio Floor'}
++          aria-label="Toggle floor mode"
++          style={{
++            ...TOP_BUTTON,
++            width: 'auto',
++            padding: '0 9px',
++            gap: 5,
++            fontSize: 11.5,
++            fontWeight: 600,
++            background: floorModeNow === 'lite' ? 'var(--cth-brand-soft, var(--cth-cream-200))' : 'var(--cth-cream-200)',
++            color: floorModeNow === 'lite' ? 'var(--cth-accent-text, var(--cth-ink-900))' : 'var(--cth-ink-900)'
++          }}
++        >
++          {floorModeNow === 'lite' ? '⚡ Lite' : '🎮 Pixi'}
++        </button>
+         <button
+           className="cth-titlebar-nodrag cth-tip"
+           onClick={flipTheme}
+@@ -472,8 +492,6 @@ export function App() {
+         >
+           {appThemeNow === 'dark' ? '☀' : '☾'}
+         </button>
+-        {/* v0.3.4: the IDE button moved to agent level — every agent's header
+-            (sidebar detail, god Command Center, fullscreen) carries it. */}
+         <button
+           className="cth-titlebar-nodrag cth-settings-btn cth-tip"
+           onClick={() => window.dispatchEvent(new CustomEvent('cth:open-settings'))}
+@@ -483,7 +501,6 @@ export function App() {
+         >
+           <GearGlyph />
+         </button>
+-        {/* Focus mode: the one keystroke way into the fullscreen terminal (Esc leaves it). */}
+         <button
+           className="cth-titlebar-nodrag cth-tip"
+           onClick={toggleFocusMode}
+@@ -495,24 +512,24 @@ export function App() {
+         </button>
+       </div>
+ 
+-      {/* Role-glyph symbol defs, injected once. Cross-file <use> does not
+-          resolve from file://, which is how Electron serves the packaged
+-          renderer, so the sprite has to live in the document. */}
++      {/* Role-glyph symbol defs, injected once. */}
+       <GlyphSprite />
+ 
+-      {/* The office is a room: floor, splitter, detail panel, agent strip along
+-          the bottom, and the strip is at the bottom because it mirrors the floor
+-          above it. */}
++      {/* Main Studio workspace */}
+       <div style={{
+         flex: 1, minHeight: 0,
+         display: 'flex',
+-        padding: 16,
++        padding: 12,
+         gap: 0
+       }}>
+         <div style={{ flex: 1, minHeight: 0, minWidth: 0, position: 'relative' }}>
+-          <Suspense fallback={<div style={{ width: '100%', height: '100%', background: 'var(--cth-cream-50)' }} />}>
+-            <OfficeFloor />
+-          </Suspense>
++          {floorModeNow === 'lite' ? (
++            <LiteOfficeFloor />
++          ) : (
++            <Suspense fallback={<div style={{ width: '100%', height: '100%', background: 'var(--cth-cream-50)' }} />}>
++              <OfficeFloor />
++            </Suspense>
++          )}
+           <MemoryPanel />
+           {agentCount === 0 && godStatus === 'booting' && <MichaelBooting />}
+           {agentCount === 0 && godStatus !== 'booting' && (
+@@ -623,7 +640,11 @@ export function App() {
+ 
+       {fullscreenAgentId && <FullscreenTerminal config={config} />}
+       <IdeShortcut />
+-      {ideOpen && <IdePanel />}
++      {ideOpen && (
++        <Suspense fallback={null}>
++          <IdePanel />
++        </Suspense>
++      )}
+       <TaskDetailOverlay />
+ 
+       {/* THE OVERLAY SLOT. At the app root and outside the floor region on
+diff --git a/src/renderer/src/components/AgentCard.tsx b/src/renderer/src/components/AgentCard.tsx
+index d6de5465d..48d405709 100644
+--- a/src/renderer/src/components/AgentCard.tsx
++++ b/src/renderer/src/components/AgentCard.tsx
+@@ -96,27 +96,22 @@ export function AgentCard({
+   // IDENTITY and SELECTION are two different things: god is marked by its
+   // SURFACE, everyone shares the same 1px panel border, and selection is one
+   // accent-independent ring, identical on every card, god included.
+-  const selectionRing = selected ? '0 0 0 2px var(--cth-ink-900)' : '';
++  const selectionRing = selected ? `0 0 0 2px var(--cth-${accent})` : '';
+   const lift = (isGod ? -2 : 0) - (hover ? 1 : 0) - (selected ? 1 : 0);
+   const godSurface: React.CSSProperties = isGod
+     ? { background: `var(--cth-${accent}-light)`, boxShadow: `inset 0 0 0 1px var(--cth-${accent})` }
+     : {};
+   const dropShadow = isGod
+-    ? `2px 3px 0 0 rgba(26,19,32,${hover ? 0.2 : 0.14})`
+-    : (hover ? '1px 2px 0 0 rgba(26,19,32,0.12)' : 'none');
++    ? `0 4px 12px rgba(0, 0, 0, ${hover ? 0.28 : 0.18})`
++    : (hover ? '0 3px 10px rgba(0, 0, 0, 0.18)' : 'none');
+   const outerShadow = [selectionRing, dropShadow === 'none' ? '' : dropShadow].filter(Boolean).join(', ') || 'none';
+ 
+-  // The gauge is the classic 0..8 `progress`; the percent is the session's own
+-  // arithmetic. Null means no session.
+   const pct = contextPercent(contextTokens, contextLimit);
+   const segments = pct !== null ? segmentsOf(pct) : Math.min(8, Math.max(0, progress));
+   const gaugeTitle = pct !== null ? t('agentRow.contextTitle', { pct }) : t('agentCard.contextGaugeTitle');
+   const engine = ENGINE_NAME[provider ?? 'claude'];
+   const word = modelWord(provider, model) ?? t('fullscreenTerminal.cliDefault');
+   const crashed = exit?.verdict === 'crashed';
+-  // The live line: the ticket id, then what the agent is doing now, or the
+-  // ticket's title while it says nothing, or its status word (a waiting agent
+-  // with nothing to say is waiting, not idle). A dead agent says so.
+   const liveText = exit
+     ? `${crashed ? t('agentRow.crashed') : exit.verdict === 'finished' ? t('agentRow.finished') : t('agentRow.stopped')} · ${exit.exitCode !== undefined ? `exit ${exit.exitCode}` : exit.signal !== undefined ? `signal ${exit.signal}` : ''}`.replace(/ · $/, '')
+     : (status !== 'idle' && action) ? actionWords(action, t) : (ticketTitle || (action && actionWords(action, t)) || t(labelKeyByStatus[status]));
+@@ -145,59 +140,55 @@ export function AgentCard({
+         width: CARD_W, minWidth: CARD_W, height: CARD_H,
+         padding: 0, border: 'none', background: 'transparent', cursor: 'pointer', textAlign: 'left',
+         position: 'relative',
++        borderRadius: 'var(--cth-radius-md, 10px)',
+         transform: lift ? `translateY(${lift}px)` : 'none',
+         boxShadow: outerShadow,
+-        transition: 'transform 90ms steps(2, end), box-shadow 90ms steps(2, end)'
++        transition: 'transform 120ms ease, box-shadow 120ms ease'
+       }}
+     >
+       <PixelPanel
+         variant="default"
+-        style={{ height: '100%', padding: '6px 8px 8px', ...godSurface }}
++        style={{ height: '100%', padding: '7px 9px 8px', ...godSurface }}
+         noPadding
+       >
+-        <div style={{ display: 'flex', gap: 8, height: '100%' }}>
+-          {/* Portrait tile — vertically centred so the card reads calm and even. */}
++        <div style={{ display: 'flex', gap: 9, height: '100%' }}>
++          {/* Square avatar tile */}
+           <div style={{
+-            width: 36, height: 56, alignSelf: 'center',
++            width: 44, height: 44, alignSelf: 'center',
++            borderRadius: 10,
+             background: isGod ? 'var(--cth-paper-100)' : `var(--cth-${accent}-light)`,
+             boxShadow: `inset 0 0 0 1px var(--cth-ink-${isGod ? '300' : '100'})`,
+             display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden',
+             flexShrink: 0
+           }}>
+-            <SpritePortrait character={character} size={36} />
++            <SpritePortrait character={character} size={40} rounded={8} />
+           </div>
+           <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+             {/* Line 1: name, BOSS, 1:1, the status chip. */}
+-            <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, height: 14 }}>
++            <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, height: 16 }}>
+               {onRename ? (
+-                <AgentNameEditor name={name} onCommit={onRename} uppercase fontSize={8} editRequest={editRequest} pencil={false} />
++                <AgentNameEditor name={name} onCommit={onRename} fontSize={11.5} editRequest={editRequest} pencil={false} />
+               ) : (
+                 <span style={{
+-                  fontFamily: 'var(--cth-font-display)', fontSize: 8, lineHeight: '13px',
++                  fontFamily: 'var(--cth-font-display)', fontSize: 11.5, fontWeight: 600, lineHeight: '15px',
+                   color: 'var(--cth-ink-900)', flex: 1, minWidth: 0,
+                   whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis'
+-                }}>{name.toUpperCase()}</span>
++                }}>{name}</span>
+               )}
+               {isGod && (
+                 <span data-boss style={{
+-                  fontFamily: 'var(--cth-font-display)', fontSize: 7, lineHeight: '11px',
+-                  background: `var(--cth-${accent})`, color: 'var(--cth-ink-900)',
+-                  padding: '1px 4px 0', flexShrink: 0
++                  fontFamily: 'var(--cth-font-ui)', fontSize: 9.5, fontWeight: 700, lineHeight: '13px',
++                  background: `var(--cth-${accent})`, color: '#0B0E14',
++                  borderRadius: 999, padding: '1px 5px', flexShrink: 0
+                 }}>{t('agentCard.boss')}</span>
+               )}
+               {onHold && (
+                 <span data-hold title={t('agentRow.oneOnOne')} style={{
+-                  fontSize: 9, lineHeight: '12px', padding: '0 3px', flexShrink: 0,
++                  fontSize: 9, lineHeight: '12px', padding: '0 4px', borderRadius: 4, flexShrink: 0,
+                   background: 'var(--cth-cream-100)', boxShadow: 'inset 0 0 0 1px var(--cth-ink-100)', color: 'var(--cth-ink-500)'
+                 }}>1:1</span>
+               )}
+-              {/* flexShrink:0: the chip is a fixed 2-to-5 character thing; when
+-                  it was allowed to shrink, the browser resolved the overflow by
+-                  eating the NAME instead. */}
+-              {/* The chip at card scale: the orchestrator's row holds NAME, BOSS
+-                  and the chip in 176px, and the chip's default padding took
+-                  the name down to "MICHA…". Same chip, tighter box. */}
+-              <PixelBadge status={typing ? 'typing' : status} style={{ flexShrink: 0, marginLeft: 'auto', padding: '1px 5px 0', gap: 4, fontSize: 10.5, lineHeight: '14px' }} />
++              <PixelBadge status={typing ? 'typing' : status} style={{ flexShrink: 0, marginInlineStart: 'auto', padding: '1px 6px', gap: 4, fontSize: 10.5, lineHeight: '14px' }} />
+             </div>
+             {/* Line 2: engine tile, model, context percent. */}
+             <div data-engine-line style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, height: 14, fontSize: 10.5, color: 'var(--cth-ink-500)' }}>
+diff --git a/src/renderer/src/components/AgentDetailPanel.tsx b/src/renderer/src/components/AgentDetailPanel.tsx
+index d3dec7305..7bac19f37 100644
+--- a/src/renderer/src/components/AgentDetailPanel.tsx
++++ b/src/renderer/src/components/AgentDetailPanel.tsx
+@@ -149,21 +149,20 @@ export function AgentDetailPanel({ agent }: AgentDetailPanelProps) {
+         flexShrink: 0
+       }}>
+         <div style={{
+-          width: 32, height: 32,
++          width: 34, height: 34, borderRadius: 8,
+           background: `var(--cth-${agent.accent}-light)`,
+           boxShadow: 'inset 0 0 0 1px var(--cth-ink-300)',
+-          display: 'flex', alignItems: 'flex-end', justifyContent: 'center', overflow: 'hidden',
++          display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden',
+           flexShrink: 0
+         }}>
+-          <SpritePortrait character={agent.character} scale={1} />
++          <SpritePortrait character={agent.character} size={30} rounded={6} />
+         </div>
+         <div style={{ flex: 1, minWidth: 0 }}>
+-          <div style={{ display: 'flex', minWidth: 0, lineHeight: '14px' }}>
++          <div style={{ display: 'flex', minWidth: 0, lineHeight: '16px' }}>
+             <AgentNameEditor
+               name={agent.name}
+               onCommit={(name) => renameAgent(agent.id, name)}
+-              uppercase
+-              fontSize={10}
++              fontSize={13}
+             />
+           </div>
+           <div style={{
+diff --git a/src/renderer/src/components/AgentStrip.tsx b/src/renderer/src/components/AgentStrip.tsx
+index 3f37fbdbb..bed9f4c04 100644
+--- a/src/renderer/src/components/AgentStrip.tsx
++++ b/src/renderer/src/components/AgentStrip.tsx
+@@ -14,6 +14,7 @@ import type { HiveTask } from './TasksKanban';
+ import { type HarnessConfig } from '@/store/config';
+ import { useRestoreTeam } from '@/hooks/useRestoreTeam';
+ import { useRtl } from '@/i18n/useDirection';
++import { isLiteMode } from '@/design/performance';
+ 
+ export interface AgentStripProps {
+   /** Needed to rebuild a spawn command when a restorable agent predates the
+@@ -93,22 +94,19 @@ export function AgentStrip({ config }: AgentStripProps) {
+   // Each worker's actively-DOING ledger tasks, from the one shared ledger
+   // poll (store/taskLedger.ts) — rendered as a sticky note on the avatar
+   // card (click → task detail). The strip used to run a poll of its own.
+-  const { tasks } = useTaskLedger(5000);
++  const { tasks } = useTaskLedger(isLiteMode() ? 10000 : 5000);
+ 
+   return (
+     <div data-agent-strip style={{
+       display: 'flex',
+-      gap: 12,
+-      padding: '14px 16px',
++      gap: 10,
++      padding: '12px 14px',
+       overflowX: 'auto',
+       overflowY: 'hidden',
+-      borderTop: '1px solid var(--cth-ink-300)',
+-      background: 'var(--cth-cream-200)',
+-      // Tall enough for the god card to stand proud of the row (it's taller and
+-      // rides a drop shadow) plus the hover-lift on every card, without clipping.
+-      // 0.5.3: the card is 92 tall (Pam's Classic cards), the dock 124.
+-      height: CARD_H + 32,
+-      minHeight: CARD_H + 32,
++      borderTop: '1px solid var(--cth-ink-100)',
++      background: 'var(--cth-cream-100)',
++      height: CARD_H + 28,
++      minHeight: CARD_H + 28,
+       alignItems: 'center'
+     }}>
+       {/* One memoised entry per agent (0.5.3, Pam's audit): the entry reads
+diff --git a/src/renderer/src/components/CharacterPicker.tsx b/src/renderer/src/components/CharacterPicker.tsx
+index 63193708d..7320b3561 100644
+--- a/src/renderer/src/components/CharacterPicker.tsx
++++ b/src/renderer/src/components/CharacterPicker.tsx
+@@ -1,10 +1,19 @@
+-import { useState, type CSSProperties, type ReactNode } from 'react';
++import { useRef, useState, type CSSProperties, type ReactNode } from 'react';
+ import { useTranslation } from 'react-i18next';
+ import { SpritePortrait } from './SpritePortrait';
+ import { useStore } from '@/store/store';
+ import { OFFICE_CAST, type OfficeCharacterName } from '@/scene/office/castRoster';
+ import type { AccentColorName } from '@/design/tokens';
+-import { type CustomAvatar, PRESET_COUNT, customAvatarId, isPresetAvatarId, presetAvatarId } from '@shared/avatars';
++import { useRtl } from '@/i18n/useDirection';
++import {
++  type CustomAvatar,
++  MAX_AVATAR_IMAGE_CHARS,
++  PRESET_COUNT,
++  customAvatarId,
++  isPresetAvatarId,
++  presetAvatarId,
++  sanitizeAvatarName
++} from '@shared/avatars';
+ 
+ export interface CharacterPickerProps {
+   value: OfficeCharacterName;
+@@ -19,21 +28,150 @@ export interface CharacterPickerProps {
+   avatars?: CustomAvatar[];
+ }
+ 
++/** Center-crop an uploaded image file to a crisp 128x128 square data URL. */
++async function fileToSquareDataUrl(file: File): Promise<string> {
++  if (!/^image\/(png|jpeg|webp)$/i.test(file.type)) {
++    throw new Error('Please choose a PNG, JPG, or WebP image.');
++  }
++  const objectUrl = URL.createObjectURL(file);
++  try {
++    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
++      const el = new Image();
++      el.onload = () => resolve(el);
++      el.onerror = () => reject(new Error('Could not decode image file.'));
++      el.src = objectUrl;
++    });
++    const side = Math.max(1, Math.min(img.naturalWidth || img.width, img.naturalHeight || img.height));
++    const sx = Math.floor(((img.naturalWidth || img.width) - side) / 2);
++    const sy = Math.floor(((img.naturalHeight || img.height) - side) / 2);
++    const canvas = document.createElement('canvas');
++    canvas.width = 128;
++    canvas.height = 128;
++    const ctx = canvas.getContext('2d');
++    if (!ctx) throw new Error('Canvas 2D unavailable.');
++    ctx.imageSmoothingEnabled = true;
++    ctx.imageSmoothingQuality = 'high';
++    ctx.drawImage(img, sx, sy, side, side, 0, 0, 128, 128);
++    let dataUrl = canvas.toDataURL('image/webp', 0.85);
++    if (!dataUrl.startsWith('data:image/webp') || dataUrl.length > MAX_AVATAR_IMAGE_CHARS) {
++      dataUrl = canvas.toDataURL('image/jpeg', 0.85);
++    }
++    if (dataUrl.length > MAX_AVATAR_IMAGE_CHARS) {
++      dataUrl = canvas.toDataURL('image/jpeg', 0.65);
++    }
++    if (dataUrl.length > MAX_AVATAR_IMAGE_CHARS) {
++      throw new Error('Image is still too large after compression.');
++    }
++    return dataUrl;
++  } finally {
++    URL.revokeObjectURL(objectUrl);
++  }
++}
++
+ /**
+- * The character picker: the fifteen cast members, then the custom avatars in
+- * this install's config, then the generated presets. One component for Add
+- * Agent and Edit Agent, so the two never drift again.
++ * The character picker: custom photo upload, modern studio team cast, saved
++ * custom avatars, and generated presets.
+  */
+ export function CharacterPicker({ value, onPick, accent, scale = 2, avatars: avatarsProp }: CharacterPickerProps) {
+   const { t } = useTranslation();
++  const rtl = useRtl();
+   const storeAvatars = useStore((s) => s.avatars);
++  const setAvatars = useStore((s) => s.setAvatars);
+   const avatars = avatarsProp ?? storeAvatars;
+   const [presetsOpen, setPresetsOpen] = useState(() => isPresetAvatarId(value));
++  const [photoName, setPhotoName] = useState('');
++  const [uploading, setUploading] = useState(false);
++  const [uploadError, setUploadError] = useState<string | null>(null);
++  const fileInputRef = useRef<HTMLInputElement>(null);
+ 
+   const tileProps = { accent, scale };
+ 
++  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
++    const file = e.target.files?.[0];
++    e.target.value = '';
++    if (!file) return;
++    setUploadError(null);
++    setUploading(true);
++    try {
++      const imageDataUrl = await fileToSquareDataUrl(file);
++      const fallbackStem = file.name.replace(/\.[^.]+$/, '');
++      const cleanName = sanitizeAvatarName(photoName) || sanitizeAvatarName(fallbackStem) || 'Custom';
++      const cfg = await window.cth.saveAvatar({ name: cleanName, imageDataUrl });
++      const saved = cfg.avatars ?? [];
++      setAvatars(saved);
++      const newest = saved[saved.length - 1];
++      if (newest) {
++        onPick(customAvatarId(newest.id), newest.name);
++      }
++      setPhotoName('');
++    } catch (err) {
++      setUploadError(err instanceof Error ? err.message : 'Upload failed');
++    } finally {
++      setUploading(false);
++    }
++  };
++
++  const handleDeleteAvatar = async (id: string) => {
++    try {
++      const cfg = await window.cth.deleteAvatar(id);
++      setAvatars(cfg.avatars ?? []);
++    } catch { /* ignore */ }
++  };
++
+   return (
+-    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
++    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
++      {/* Photo upload bar */}
++      <div style={{
++        display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap',
++        padding: '8px 10px',
++        background: 'var(--cth-paper-200)',
++        boxShadow: 'inset 0 0 0 1px var(--cth-ink-100)',
++        borderRadius: 'var(--cth-radius-sm, 6px)'
++      }}>
++        <input
++          type="text"
++          value={photoName}
++          onChange={(e) => setPhotoName(e.target.value)}
++          placeholder={rtl ? 'اسم الشخصية (اختياري)...' : 'Avatar name (optional)...'}
++          className="cth-input"
++          style={{
++            flex: '1 1 130px', minWidth: 110, height: 28, padding: '0 8px',
++            background: 'var(--cth-paper-100)', border: 'none',
++            borderRadius: 'var(--cth-radius-sm, 6px)',
++            fontSize: 12, color: 'var(--cth-ink-900)', outline: 'none'
++          }}
++        />
++        <input
++          ref={fileInputRef}
++          type="file"
++          accept="image/png,image/jpeg,image/webp"
++          onChange={handleFileChange}
++          style={{ display: 'none' }}
++        />
++        <button
++          type="button"
++          disabled={uploading}
++          onClick={() => fileInputRef.current?.click()}
++          style={{
++            height: 28, padding: '0 10px',
++            background: 'var(--cth-brand, var(--cth-accent))',
++            color: '#FFFFFF',
++            border: 'none', borderRadius: 'var(--cth-radius-sm, 6px)',
++            fontSize: 12, fontWeight: 500, cursor: uploading ? 'wait' : 'pointer',
++            flexShrink: 0
++          }}
++        >
++          {uploading
++            ? (rtl ? 'جاري الرفع...' : 'Uploading...')
++            : (rtl ? '📷 رفع صورة' : '📷 Upload Photo')}
++        </button>
++        {uploadError && (
++          <span style={{ width: '100%', fontSize: 11, color: 'var(--cth-coral)' }}>
++            {uploadError}
++          </span>
++        )}
++      </div>
++
+       <Group title={t('avatars.picker.cast')}>
+         {OFFICE_CAST.map((c) => (
+           <Tile
+@@ -42,6 +180,7 @@ export function CharacterPicker({ value, onPick, accent, scale = 2, avatars: ava
+             active={value === c.name}
+             character={c.name}
+             label={c.displayName}
++            subtitle={rtl ? c.roleAr : c.role}
+             title={c.blurb}
+             onClick={() => onPick(c.name, c.displayName)}
+           />
+@@ -60,6 +199,7 @@ export function CharacterPicker({ value, onPick, accent, scale = 2, avatars: ava
+               label={a.name}
+               title={a.name}
+               onClick={() => onPick(id, a.name)}
++              onDelete={!avatarsProp ? () => void handleDeleteAvatar(a.id) : undefined}
+             />
+           );
+         })}
+@@ -105,7 +245,7 @@ function Group({ title, right, children }: { title: string; right?: ReactNode; c
+   return (
+     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+       <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
+-        <span style={{ fontFamily: 'var(--cth-font-ui)', fontSize: 11, color: 'var(--cth-ink-500)' }}>{title}</span>
++        <span style={{ fontFamily: 'var(--cth-font-ui)', fontSize: 11, fontWeight: 600, color: 'var(--cth-ink-500)' }}>{title}</span>
+         {right && <span style={{ marginInlineStart: 'auto' }}>{right}</span>}
+       </div>
+       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>{children}</div>
+@@ -119,34 +259,68 @@ interface TileProps {
+   scale: number;
+   character: OfficeCharacterName;
+   label: string;
++  subtitle?: string;
+   title: string;
+   onClick: () => void;
++  onDelete?: () => void;
+ }
+ 
+-/** One selectable sprite. The markup and the tokens are the ones the two
+- *  modals used for the cast, so the cast looks exactly as it did. */
+-function Tile({ active, accent, scale, character, label, title, onClick }: TileProps) {
+-  const boxW = Math.round(18 * scale) + 8, boxH = Math.round(28 * scale);
++function Tile({ active, accent, scale, character, label, subtitle, title, onClick, onDelete }: TileProps) {
++  const portraitSize = Math.max(36, Math.round(28 * scale));
++  const tileW = portraitSize + 24;
+   return (
+-    <button
+-      type="button"
+-      onClick={onClick}
+-      title={title}
+-      style={{
+-        padding: 4,
+-        background: active ? `var(--cth-${accent}-light)` : 'var(--cth-cream-100)',
+-        boxShadow: active ? 'inset 0 0 0 1.5px var(--cth-ink-500)' : 'inset 0 0 0 1px var(--cth-ink-100)',
+-        cursor: 'pointer', border: 'none', width: boxW + 12,
+-        display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2
+-      }}
+-    >
+-      <div style={{ width: boxW, height: boxH, display: 'flex', alignItems: 'flex-end', justifyContent: 'center', overflow: 'hidden' }}>
+-        <SpritePortrait character={character} scale={scale} />
+-      </div>
+-      <span style={{
+-        fontSize: scale >= 2 ? 11 : 10, color: 'var(--cth-ink-700)', maxWidth: boxW + 4,
+-        overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'
+-      }}>{label}</span>
+-    </button>
++    <div style={{ position: 'relative' }}>
++      <button
++        type="button"
++        onClick={onClick}
++        title={title}
++        style={{
++          padding: '6px 6px 5px',
++          background: active ? `var(--cth-${accent}-light)` : 'var(--cth-cream-100)',
++          boxShadow: active
++            ? `inset 0 0 0 1.5px var(--cth-${accent}), 0 2px 8px rgba(0,0,0,0.18)`
++            : 'inset 0 0 0 1px var(--cth-ink-100)',
++          borderRadius: 'var(--cth-radius-sm, 6px)',
++          cursor: 'pointer', border: 'none', width: tileW,
++          display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 3,
++          transition: 'background 120ms ease, box-shadow 120ms ease'
++        }}
++      >
++        <div style={{
++          width: portraitSize, height: portraitSize,
++          display: 'flex', alignItems: 'center', justifyContent: 'center',
++          overflow: 'hidden', borderRadius: 8
++        }}>
++          <SpritePortrait character={character} size={portraitSize} rounded={8} />
++        </div>
++        <span style={{
++          fontSize: 11, fontWeight: 600, color: 'var(--cth-ink-900)', maxWidth: tileW - 8,
++          overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'
++        }}>{label}</span>
++        {subtitle && (
++          <span style={{
++            fontSize: 9.5, color: 'var(--cth-ink-500)', maxWidth: tileW - 8,
++            overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'
++          }}>{subtitle}</span>
++        )}
++      </button>
++      {onDelete && (
++        <button
++          type="button"
++          onClick={(e) => { e.stopPropagation(); onDelete(); }}
++          title="Remove avatar"
++          aria-label={`Remove ${label}`}
++          style={{
++            position: 'absolute', top: 2, right: 2,
++            width: 16, height: 16, padding: 0, borderRadius: 999,
++            border: 'none', background: 'var(--cth-cream-300)', color: 'var(--cth-ink-900)',
++            fontSize: 10, lineHeight: '16px', cursor: 'pointer',
++            display: 'flex', alignItems: 'center', justifyContent: 'center'
++          }}
++        >
++          ×
++        </button>
++      )}
++    </div>
+   );
+ }
+diff --git a/src/renderer/src/components/CommandCenterPanel.tsx b/src/renderer/src/components/CommandCenterPanel.tsx
+index 0928a69b5..753aab6fc 100644
+--- a/src/renderer/src/components/CommandCenterPanel.tsx
++++ b/src/renderer/src/components/CommandCenterPanel.tsx
+@@ -147,23 +147,19 @@ export function CommandCenterPanel({ agent, fullscreen = false }: { agent: Agent
+       {/* Header */}
+       <div style={{
+         display: 'flex', alignItems: 'center', gap: 8,
+-        padding: '6px 8px', background: 'var(--cth-cream-100)',
+-        borderBottom: '1px solid var(--cth-ink-700)', flexShrink: 0
++        padding: '7px 10px', background: 'var(--cth-cream-100)',
++        borderBottom: '1px solid var(--cth-ink-100)', flexShrink: 0
+       }}>
+         <div style={{
+-          width: 32, height: 32, background: `var(--cth-${agent.accent}-light)`,
++          width: 34, height: 34, borderRadius: 8, background: `var(--cth-${agent.accent}-light)`,
+           boxShadow: 'inset 0 0 0 1px var(--cth-ink-300)',
+-          display: 'flex', alignItems: 'flex-end', justifyContent: 'center', overflow: 'hidden', flexShrink: 0
++          display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', flexShrink: 0
+         }}>
+-          <SpritePortrait character={agent.character} scale={1} />
++          <SpritePortrait character={agent.character} size={30} rounded={6} />
+         </div>
+-        {/* Title + subtitle truncate; the control cluster never shrinks. At
+-            sidebar width the old header wrapped its 24-char display-font title
+-            onto three lines and "runs the floor" word-per-line under the two
+-            wide buttons — everything here is single-line by construction. */}
+         <div style={{ flex: 1, minWidth: 0 }}>
+           <div style={{
+-            fontFamily: 'var(--cth-font-display)', fontSize: 10, lineHeight: '14px', color: 'var(--cth-ink-900)',
++            fontFamily: 'var(--cth-font-display)', fontSize: 12.5, fontWeight: 700, lineHeight: '16px', color: 'var(--cth-ink-900)',
+             whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis'
+           }}>{t('commandCenter.title')}</div>
+           <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 1, minWidth: 0 }}>
+diff --git a/src/renderer/src/components/FullscreenTerminal.tsx b/src/renderer/src/components/FullscreenTerminal.tsx
+index fdf6686c7..fbd8da8f8 100644
+--- a/src/renderer/src/components/FullscreenTerminal.tsx
++++ b/src/renderer/src/components/FullscreenTerminal.tsx
+@@ -810,15 +810,14 @@ export const SidebarRow = memo(function SidebarRow({
+         }}
+       >
+         <div style={{
+-          width: scale.portrait, height: Math.round(scale.portrait * 1.3), flexShrink: 0,
++          width: scale.portrait, height: scale.portrait, flexShrink: 0,
+           background: `var(--cth-${agent.accent}-light)`,
+           boxShadow: 'inset 0 0 0 1px var(--cth-ink-300)',
+-          // Anchor the sprite's TOP: the portrait is taller than this tile, and
+-          // bottom-anchoring cropped the head — crop feet, not face (v0.3.4).
+-          display: 'flex', alignItems: 'flex-start', justifyContent: 'center',
++          borderRadius: 8,
++          display: 'flex', alignItems: 'center', justifyContent: 'center',
+           overflow: 'hidden'
+         }}>
+-          <SpritePortrait character={agent.character} scale={scale.portraitScale} />
++          <SpritePortrait character={agent.character} size={scale.portrait} />
+         </div>
+         <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 }}>
+           {/* Line 1: name, BOSS, 1:1, the status chip */}
+diff --git a/src/renderer/src/components/HivePicker.tsx b/src/renderer/src/components/HivePicker.tsx
+index e90c0afc4..7c6b4884d 100644
+--- a/src/renderer/src/components/HivePicker.tsx
++++ b/src/renderer/src/components/HivePicker.tsx
+@@ -67,9 +67,9 @@ export function HivePicker({ config, onOpenCurrent }: HivePickerProps) {
+   return (
+     <div style={{
+       position: 'fixed', inset: 0,
+-      background: 'var(--cth-cream-200)',
++      background: 'var(--cth-cream-50)',
+       backgroundImage:
+-        `repeating-linear-gradient(45deg, rgba(232, 217, 160, 0.4) 0 1px, transparent 1px 8px)`,
++        'radial-gradient(circle at 50% 18%, var(--cth-brand-soft, rgba(99, 102, 241, 0.14)) 0%, transparent 58%)',
+       display: 'flex', alignItems: 'center', justifyContent: 'center',
+       zIndex: 200,
+       padding: 32
+diff --git a/src/renderer/src/components/ModernAvatars.tsx b/src/renderer/src/components/ModernAvatars.tsx
+new file mode 100644
+index 000000000..baff72d19
+--- /dev/null
++++ b/src/renderer/src/components/ModernAvatars.tsx
+@@ -0,0 +1,345 @@
++import type { BuiltinCharacterName } from '@/scene/office/castRoster';
++
++interface AvatarVisualSpec {
++  bg: string;
++  ring: string;
++  skin: string;
++  skinShadow: string;
++  hair: string;
++  shirt: string;
++  shirtAccent: string;
++  hairStyle:
++    | 'parted' | 'messy' | 'wavyLong' | 'neatShort' | 'buzz'
++    | 'bob' | 'curly' | 'bald' | 'bun' | 'spiky'
++    | 'ponytail' | 'sleek' | 'fade' | 'beardWild' | 'layered';
++  glasses?: 'round' | 'square' | 'visor';
++  facial?: 'beard' | 'stubble' | 'mustache';
++  headset?: boolean;
++  crown?: boolean;
++  collar?: 'tie' | 'hoodie' | 'turtleneck' | 'blazer';
++}
++
++const SPECS: Record<BuiltinCharacterName, AvatarVisualSpec> = {
++  michael: {
++    // Commander — Lead & Orchestrator
++    bg: '#1E1B4B', ring: '#6366F1',
++    skin: '#F3C6A5', skinShadow: '#DFA57E',
++    hair: '#2B2233', shirt: '#312E81', shirtAccent: '#818CF8',
++    hairStyle: 'parted', collar: 'tie', crown: true
++  },
++  jim: {
++    // Developer — Full-Stack Engineer
++    bg: '#0C2438', ring: '#38BDF8',
++    skin: '#F4C9AA', skinShadow: '#DDA480',
++    hair: '#4A3123', shirt: '#1E3A5F', shirtAccent: '#38BDF8',
++    hairStyle: 'messy', collar: 'hoodie', headset: true
++  },
++  pam: {
++    // Designer — UI/UX Designer
++    bg: '#3B122B', ring: '#F472B6',
++    skin: '#FAD4BD', skinShadow: '#E4B193',
++    hair: '#8A4829', shirt: '#701A4B', shirtAccent: '#F472B6',
++    hairStyle: 'wavyLong', collar: 'turtleneck', glasses: 'round'
++  },
++  dwight: {
++    // Architect — Security & Code Review
++    bg: '#33220B', ring: '#F59E0B',
++    skin: '#F5CCA8', skinShadow: '#DDA87D',
++    hair: '#6B4E23', shirt: '#78350F', shirtAccent: '#FBBF24',
++    hairStyle: 'neatShort', collar: 'blazer', glasses: 'square'
++  },
++  kevin: {
++    // Analyst — Data & Insights
++    bg: '#0B2B22', ring: '#10B981',
++    skin: '#E8B692', skinShadow: '#CB936D',
++    hair: '#3A2E2B', shirt: '#064E3B', shirtAccent: '#34D399',
++    hairStyle: 'buzz', collar: 'turtleneck', facial: 'stubble'
++  },
++  angela: {
++    // QA Tester — Quality & Testing
++    bg: '#261C42', ring: '#A78BFA',
++    skin: '#FBE0CE', skinShadow: '#E5BEAA',
++    hair: '#E6C667', shirt: '#4C1D95', shirtAccent: '#C4B5FD',
++    hairStyle: 'bun', collar: 'blazer', glasses: 'round'
++  },
++  oscar: {
++    // Researcher — Deep Research
++    bg: '#0E2D2C', ring: '#2DD4BF',
++    skin: '#D59970', skinShadow: '#B57952',
++    hair: '#1E1B24', shirt: '#134E4A', shirtAccent: '#2DD4BF',
++    hairStyle: 'fade', collar: 'turtleneck', glasses: 'square'
++  },
++  stanley: {
++    // DevOps — Infra & Releases
++    bg: '#331A0C', ring: '#FB923C',
++    skin: '#8D583B', skinShadow: '#6F4028',
++    hair: '#221E26', shirt: '#7C2D12', shirtAccent: '#FB923C',
++    hairStyle: 'curly', collar: 'hoodie', facial: 'mustache', headset: true
++  },
++  phyllis: {
++    // Writer — Docs & Content
++    bg: '#311438', ring: '#E879F9',
++    skin: '#F5CEB8', skinShadow: '#DCAB92',
++    hair: '#7C4D3A', shirt: '#581C87', shirtAccent: '#E879F9',
++    hairStyle: 'bob', collar: 'blazer'
++  },
++  andy: {
++    // Product — Product Manager
++    bg: '#0D2B1B', ring: '#4ADE80',
++    skin: '#F6CFB0', skinShadow: '#DDA884',
++    hair: '#9C5A34', shirt: '#14532D', shirtAccent: '#4ADE80',
++    hairStyle: 'spiky', collar: 'tie'
++  },
++  kelly: {
++    // Growth — Marketing & Comms
++    bg: '#381220', ring: '#FB7185',
++    skin: '#C8885C', skinShadow: '#A76A42',
++    hair: '#191620', shirt: '#881337', shirtAccent: '#FB7185',
++    hairStyle: 'ponytail', collar: 'turtleneck'
++  },
++  ryan: {
++    // Scout — Rapid Prototyper
++    bg: '#1A2232', ring: '#94A3B8',
++    skin: '#EAC0A0', skinShadow: '#CE9D79',
++    hair: '#242029', shirt: '#334155', shirtAccent: '#CBD5E1',
++    hairStyle: 'sleek', collar: 'hoodie', facial: 'stubble'
++  },
++  toby: {
++    // Support — Customer & Ops Support
++    bg: '#13243F', ring: '#60A5FA',
++    skin: '#F0C5A6', skinShadow: '#D4A17E',
++    hair: '#9C7852', shirt: '#1E3A8A', shirtAccent: '#60A5FA',
++    hairStyle: 'layered', collar: 'blazer', headset: true
++  },
++  creed: {
++    // Debugger — Bug Hunter
++    bg: '#2A183B', ring: '#C084FC',
++    skin: '#DFB293', skinShadow: '#C29170',
++    hair: '#B8B8C4', shirt: '#3B0764', shirtAccent: '#C084FC',
++    hairStyle: 'beardWild', collar: 'hoodie', facial: 'beard', glasses: 'visor'
++  },
++  meredith: {
++    // Automator — Scripts & Integrations
++    bg: '#381418', ring: '#F87171',
++    skin: '#F5CAB0', skinShadow: '#DCA589',
++    hair: '#B94A2C', shirt: '#7F1D1D', shirtAccent: '#F87171',
++    hairStyle: 'bald', collar: 'hoodie', glasses: 'square'
++  }
++};
++
++function HairBack({ style, hair }: { style: AvatarVisualSpec['hairStyle']; hair: string }) {
++  switch (style) {
++    case 'wavyLong':
++      return <path d="M16 28 C16 14, 48 14, 48 28 L50 48 C46 50, 42 48, 42 42 L22 42 C22 48, 18 50, 14 48 Z" fill={hair} />;
++    case 'bob':
++      return <path d="M16 27 C16 14, 48 14, 48 27 L48 41 C45 43, 41 42, 41 38 L23 38 C23 42, 19 43, 16 41 Z" fill={hair} />;
++    case 'ponytail':
++      return (
++        <>
++          <path d="M44 21 C53 21, 55 34, 51 44 C48 44, 46 39, 45 31 Z" fill={hair} />
++          <path d="M18 27 C18 14, 46 14, 46 27 Z" fill={hair} />
++        </>
++      );
++    case 'bun':
++      return (
++        <>
++          <circle cx="32" cy="12" r="7" fill={hair} />
++          <path d="M18 27 C18 14, 46 14, 46 27 Z" fill={hair} />
++        </>
++      );
++    case 'curly':
++      return (
++        <>
++          <circle cx="22" cy="18" r="7" fill={hair} />
++          <circle cx="32" cy="15" r="8" fill={hair} />
++          <circle cx="42" cy="18" r="7" fill={hair} />
++          <circle cx="18" cy="24" r="5" fill={hair} />
++          <circle cx="46" cy="24" r="5" fill={hair} />
++        </>
++      );
++    default:
++      return null;
++  }
++}
++
++function HairFront({ style, hair }: { style: AvatarVisualSpec['hairStyle']; hair: string }) {
++  switch (style) {
++    case 'parted':
++      return <path d="M18 26 C18 14, 46 13, 46 25 C41 21, 35 20, 29 22 C24 23, 21 25, 18 26 Z" fill={hair} />;
++    case 'messy':
++      return <path d="M17 26 C17 14, 47 13, 47 26 L44 22 L40 25 L34 20 L28 25 L23 21 Z" fill={hair} />;
++    case 'wavyLong':
++      return <path d="M17 26 C18 15, 46 15, 47 26 C42 20, 35 20, 31 23 C26 20, 21 21, 17 26 Z" fill={hair} />;
++    case 'neatShort':
++      return <path d="M18 25 C18 15, 46 15, 46 25 C42 21, 36 19, 32 19 C28 19, 22 21, 18 25 Z" fill={hair} />;
++    case 'buzz':
++      return <path d="M19 23 C20 15, 44 15, 45 23 C40 20, 24 20, 19 23 Z" fill={hair} />;
++    case 'bob':
++      return <path d="M17 26 C18 15, 46 15, 47 26 C41 21, 35 22, 32 24 C29 22, 23 21, 17 26 Z" fill={hair} />;
++    case 'curly':
++      return (
++        <>
++          <circle cx="24" cy="19" r="5" fill={hair} />
++          <circle cx="32" cy="18" r="5.5" fill={hair} />
++          <circle cx="40" cy="19" r="5" fill={hair} />
++        </>
++      );
++    case 'bald':
++      return <path d="M23 19 Q32 16 40 19" stroke="rgba(255,255,255,0.28)" strokeWidth="2" strokeLinecap="round" fill="none" />;
++    case 'bun':
++      return <path d="M18 25 C19 16, 45 16, 46 25 C40 21, 24 21, 18 25 Z" fill={hair} />;
++    case 'spiky':
++      return <path d="M18 26 L20 16 L26 20 L32 12 L38 20 L44 16 L46 26 C41 22, 23 22, 18 26 Z" fill={hair} />;
++    case 'ponytail':
++      return <path d="M18 25 C20 15, 44 15, 46 25 C39 20, 25 20, 18 25 Z" fill={hair} />;
++    case 'sleek':
++      return <path d="M18 25 C18 14, 46 14, 46 25 C39 22, 28 21, 18 25 Z" fill={hair} />;
++    case 'fade':
++      return <path d="M19 24 C19 14, 45 14, 45 24 L43 21 L21 21 Z" fill={hair} />;
++    case 'beardWild':
++      return <path d="M18 25 C18 16, 46 16, 46 25 C40 22, 24 22, 18 25 Z" fill={hair} opacity="0.85" />;
++    case 'layered':
++      return <path d="M18 26 C18 15, 46 15, 46 26 C41 22, 34 21, 26 23 Z" fill={hair} />;
++  }
++}
++
++export interface ModernAvatarProps {
++  character: BuiltinCharacterName;
++  size: number;
++  rounded?: number;
++}
++
++export function ModernAvatar({ character, size, rounded = 10 }: ModernAvatarProps) {
++  const s = SPECS[character] ?? SPECS.jim;
++  const rx = Math.round((rounded / Math.max(16, size)) * 64);
++
++  return (
++    <svg
++      width={size}
++      height={size}
++      viewBox="0 0 64 64"
++      fill="none"
++      xmlns="http://www.w3.org/2000/svg"
++      style={{ display: 'block', flexShrink: 0, borderRadius: rounded }}
++      aria-hidden="true"
++    >
++      {/* Studio Backdrop */}
++      <rect width="64" height="64" rx={Math.max(8, Math.min(20, rx))} fill={s.bg} />
++      <circle cx="32" cy="24" r="24" fill={s.ring} opacity="0.16" />
++
++      {/* Back Hair Layer */}
++      <HairBack style={s.hairStyle} hair={s.hair} />
++
++      {/* Torso & Outfit */}
++      <path d="M11 64 C12 49, 21 44, 32 44 C43 44, 52 49, 53 64 Z" fill={s.shirt} />
++      {s.collar === 'tie' && (
++        <>
++          <path d="M26 44 L32 52 L38 44 Z" fill="#F1F5F9" />
++          <path d="M30 48 L34 48 L33 64 L31 64 Z" fill={s.shirtAccent} />
++        </>
++      )}
++      {s.collar === 'hoodie' && (
++        <>
++          <path d="M22 45 Q32 53 42 45" stroke={s.shirtAccent} strokeWidth="2.5" strokeLinecap="round" fill="none" />
++          <line x1="27" y1="50" x2="27" y2="59" stroke={s.shirtAccent} strokeWidth="1.6" strokeLinecap="round" opacity="0.85" />
++          <line x1="37" y1="50" x2="37" y2="59" stroke={s.shirtAccent} strokeWidth="1.6" strokeLinecap="round" opacity="0.85" />
++        </>
++      )}
++      {s.collar === 'turtleneck' && (
++        <rect x="26" y="42" width="12" height="7" rx="3" fill={s.shirtAccent} opacity="0.88" />
++      )}
++      {s.collar === 'blazer' && (
++        <>
++          <path d="M24 44 L30 58 L22 52 Z" fill={s.shirtAccent} opacity="0.85" />
++          <path d="M40 44 L34 58 L42 52 Z" fill={s.shirtAccent} opacity="0.85" />
++        </>
++      )}
++
++      {/* Neck */}
++      <rect x="27" y="38" width="10" height="8" rx="4" fill={s.skinShadow} />
++
++      {/* Ears */}
++      <circle cx="18.5" cy="29.5" r="3" fill={s.skinShadow} />
++      <circle cx="45.5" cy="29.5" r="3" fill={s.skinShadow} />
++
++      {/* Head */}
++      <rect x="19" y="16" width="26" height="26" rx="12" fill={s.skin} />
++      {/* Subtle chin shading */}
++      <path d="M23 38 Q32 42 41 38" stroke={s.skinShadow} strokeWidth="2" strokeLinecap="round" opacity="0.55" />
++
++      {/* Front Hair */}
++      <HairFront style={s.hairStyle} hair={s.hair} />
++
++      {/* Eyes & Brows */}
++      <path d="M23.5 25 Q26 23.5 28.5 25" stroke={s.hair} strokeWidth="1.6" strokeLinecap="round" />
++      <path d="M35.5 25 Q38 23.5 40.5 25" stroke={s.hair} strokeWidth="1.6" strokeLinecap="round" />
++      <circle cx="26" cy="28.5" r="2" fill="#181826" />
++      <circle cx="38" cy="28.5" r="2" fill="#181826" />
++      <circle cx="26.6" cy="27.8" r="0.7" fill="#FFFFFF" />
++      <circle cx="38.6" cy="27.8" r="0.7" fill="#FFFFFF" />
++
++      {/* Facial Hair */}
++      {s.facial === 'mustache' && (
++        <path d="M26.5 34.5 Q32 32.5 37.5 34.5" stroke={s.hair} strokeWidth="2.4" strokeLinecap="round" />
++      )}
++      {s.facial === 'stubble' && (
++        <path d="M21.5 33 C22 40, 42 40, 42.5 33" stroke={s.hair} strokeWidth="2.2" strokeLinecap="round" opacity="0.25" />
++      )}
++      {s.facial === 'beard' && (
++        <path d="M20 32 C20 44, 44 44, 44 32 C40 36, 24 36, 20 32 Z" fill={s.hair} opacity="0.9" />
++      )}
++
++      {/* Friendly Mouth */}
++      <path d="M28.5 35.5 Q32 38 35.5 35.5" stroke="#8C4A43" strokeWidth="1.7" strokeLinecap="round" fill="none" />
++
++      {/* Glasses / Visor */}
++      {s.glasses === 'round' && (
++        <g stroke="#E2E8F0" strokeWidth="1.5" fill="rgba(255,255,255,0.08)">
++          <circle cx="26" cy="28.5" r="4.3" />
++          <circle cx="38" cy="28.5" r="4.3" />
++          <line x1="30.3" y1="28.5" x2="33.7" y2="28.5" />
++        </g>
++      )}
++      {s.glasses === 'square' && (
++        <g stroke="#CBD5E1" strokeWidth="1.5" fill="rgba(255,255,255,0.08)">
++          <rect x="21.5" y="24.8" width="8.8" height="7" rx="2" />
++          <rect x="33.7" y="24.8" width="8.8" height="7" rx="2" />
++          <line x1="30.3" y1="28.2" x2="33.7" y2="28.2" />
++        </g>
++      )}
++      {s.glasses === 'visor' && (
++        <g>
++          <rect x="21" y="25" width="22" height="6.5" rx="3" fill={s.ring} opacity="0.85" />
++          <line x1="23.5" y1="27.2" x2="39" y2="27.2" stroke="#FFFFFF" strokeWidth="1.1" strokeLinecap="round" opacity="0.65" />
++        </g>
++      )}
++
++      {/* Headset */}
++      {s.headset && (
++        <g>
++          <path d="M17 28 C17 14, 47 14, 47 28" stroke={s.ring} strokeWidth="2.2" fill="none" />
++          <rect x="14.5" y="25.5" width="4" height="8" rx="2" fill={s.ring} />
++          <rect x="45.5" y="25.5" width="4" height="8" rx="2" fill={s.ring} />
++          <path d="M17 32 Q21 37 26 36.5" stroke={s.ring} strokeWidth="1.5" strokeLinecap="round" fill="none" />
++        </g>
++      )}
++
++      {/* Commander Star Crest */}
++      {s.crown && (
++        <path d="M25 13 L27.5 8.5 L32 11.5 L36.5 8.5 L39 13 Z" fill="#FBBF24" />
++      )}
++
++      {/* Crisp Studio Border */}
++      <rect
++        x="0.75"
++        y="0.75"
++        width="62.5"
++        height="62.5"
++        rx={Math.max(7.5, Math.min(19.5, rx))}
++        stroke={s.ring}
++        strokeOpacity="0.45"
++        strokeWidth="1.5"
++      />
++    </svg>
++  );
++}
+diff --git a/src/renderer/src/components/OnboardingWizard.tsx b/src/renderer/src/components/OnboardingWizard.tsx
+index ec253ad74..f848ad9df 100644
+--- a/src/renderer/src/components/OnboardingWizard.tsx
++++ b/src/renderer/src/components/OnboardingWizard.tsx
+@@ -250,9 +250,9 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
+   return (
+     <div style={{
+       position: 'fixed', inset: 0,
+-      background: 'var(--cth-cream-200)',
++      background: 'var(--cth-cream-50)',
+       backgroundImage:
+-        `repeating-linear-gradient(45deg, rgba(232, 217, 160, 0.4) 0 1px, transparent 1px 8px)`,
++        'radial-gradient(circle at 50% 18%, var(--cth-brand-soft, rgba(99, 102, 241, 0.14)) 0%, transparent 58%)',
+       // Scroll the overlay rather than clip the wizard. Step 2 lists every
+       // installed CLI engine (8 rows + a model select), which is taller than a
+       // 1080p-class window once the OS chrome is subtracted "— the panel was
+diff --git a/src/renderer/src/components/PixelBadge.tsx b/src/renderer/src/components/PixelBadge.tsx
+index af4a28b8d..cd53d671c 100644
+--- a/src/renderer/src/components/PixelBadge.tsx
++++ b/src/renderer/src/components/PixelBadge.tsx
+@@ -60,16 +60,16 @@ export function PixelBadge({ status, label, style }: PixelBadgeProps) {
+       style={{
+         display: 'inline-flex',
+         alignItems: 'center',
+-        // Same reason as PixelButton: a status chip that shrinks spills its text
+-        // under the controls beside it instead of holding its own width.
+         flexShrink: 0,
+-        gap: 6,
+-        padding: '2px 8px 0',
+-        background: 'var(--cth-cream-100)',
++        gap: 5,
++        padding: '2px 8px',
++        borderRadius: 'var(--cth-radius-pill, 999px)',
++        background: 'var(--cth-paper-200)',
+         boxShadow: `inset 0 0 0 1px ${colorByStatus[status]}`,
+         fontFamily: 'var(--cth-font-ui)',
+-        fontSize: 'var(--cth-text-body-sm)',
+-        lineHeight: '18px',
++        fontSize: 11.5,
++        fontWeight: 500,
++        lineHeight: '16px',
+         color: 'var(--cth-ink-900)',
+         userSelect: 'none',
+         ...style
+@@ -77,10 +77,10 @@ export function PixelBadge({ status, label, style }: PixelBadgeProps) {
+     >
+       <span
+         style={{
+-          width: 8,
+-          height: 8,
+-          background: colorByStatus[status],
+-          boxShadow: 'inset 0 0 0 1px var(--cth-ink-300)'
++          width: 7,
++          height: 7,
++          borderRadius: '50%',
++          background: colorByStatus[status]
+         }}
+       />
+       {text}
+diff --git a/src/renderer/src/components/PixelButton.tsx b/src/renderer/src/components/PixelButton.tsx
+index eea645190..e11617789 100644
+--- a/src/renderer/src/components/PixelButton.tsx
++++ b/src/renderer/src/components/PixelButton.tsx
+@@ -52,31 +52,31 @@ export function PixelButton({
+     switch (variant) {
+       case 'primary':
+         return {
+-          fill:    disabled ? 'var(--cth-cream-300)' : (hover ? 'var(--cth-ink-700)' : 'var(--cth-ink-900)'),
+-          text:    disabled ? disabledText : 'var(--cth-cream-50)',
+-          border:  'var(--cth-ink-900)',
+-          shadow:  'var(--cth-ink-900)'
++          fill:    disabled ? 'var(--cth-cream-300)' : (hover ? 'var(--cth-brand-hover, var(--cth-accent-hover))' : 'var(--cth-brand, var(--cth-accent))'),
++          text:    disabled ? disabledText : '#FFFFFF',
++          border:  disabled ? 'var(--cth-ink-100)' : 'transparent',
++          shadow:  'transparent'
+         };
+       case 'secondary':
+         return {
+-          fill:    disabled ? 'var(--cth-cream-300)' : (hover ? 'var(--cth-cream-200)' : 'var(--cth-cream-100)'),
++          fill:    disabled ? 'var(--cth-cream-300)' : (hover ? 'var(--cth-cream-300)' : 'var(--cth-cream-200)'),
+           text:    disabled ? disabledText : 'var(--cth-ink-900)',
+           border:  'var(--cth-ink-300)',
+-          shadow:  'var(--cth-ink-100)'
++          shadow:  'transparent'
+         };
+       case 'ghost':
+         return {
+           fill:    hover ? 'var(--cth-cream-200)' : 'transparent',
+           text:    disabled ? disabledText : 'var(--cth-ink-700)',
+-          border:  'var(--cth-ink-300)',
+-          shadow:  'var(--cth-ink-100)'
++          border:  'var(--cth-ink-100)',
++          shadow:  'transparent'
+         };
+       case 'destructive':
+         return {
+           fill:    disabled ? 'var(--cth-cream-300)' : (hover ? 'var(--cth-coral-light)' : 'var(--cth-coral)'),
+-          text:    disabled ? disabledText : 'var(--cth-ink-900)',
+-          border:  'var(--cth-ink-500)',
+-          shadow:  'var(--cth-ink-300)'
++          text:    disabled ? disabledText : '#FFFFFF',
++          border:  'transparent',
++          shadow:  'transparent'
+         };
+     }
+   });
+@@ -94,51 +94,27 @@ export function PixelButton({
+       onMouseEnter={() => setHover(true)}
+       disabled={disabled}
+       style={{
+-        // Centre content HERE rather than trusting each call site.
+-        //
+-        // A <button> with a fixed height centres bare text on its own, but a
+-        // child that is itself `inline-flex` (which every icon+label call site
+-        // uses, to sit the glyph beside the word) aligns on ITS baseline
+-        // instead. So a row of buttons where some labels were wrapped and some
+-        // were bare text — `edit` beside `IDE` and `terminal` — sat at visibly
+-        // different heights. Fixing it per call site fixes today's row and not
+-        // the next one someone writes.
+         display: 'inline-flex',
+         alignItems: 'center',
+         justifyContent: 'center',
+-        // Matches the gap the wrapped call sites already use, so an icon can be
+-        // dropped in beside a label with no wrapper at all.
+-        gap: 4,
+-        // Kill descender-driven drift: with the height fixed above, an inherited
+-        // line-height only moves the text off centre.
++        gap: 5,
+         lineHeight: 1,
+-        // A button never shrinks below its own label. The default flex-shrink is
+-        // 1, and with `whiteSpace: nowrap` below, a squeezed button keeps drawing
+-        // its full-width text out of a narrowed box — so in a tight row the
+-        // labels paint straight over whatever sits to their left. That is not a
+-        // clipped button, it is two controls on top of each other.
+         flexShrink: 0,
+         height: heightBySize[size],
+         padding: padBySize[size],
+         background: palette.fill,
+         color: palette.text,
+         border: 'none',
+-        // v0.3.4: 1px hairline + 1px lift — the 2px chrome read as heavy boxes
+-        boxShadow: pressed && !disabled
+-          ? `inset 0 0 0 1px ${palette.border}`
+-          : `inset 0 0 0 1px ${palette.border}, 0 1px 0 ${palette.shadow}`,
+-        transform: pressed && !disabled ? 'translateY(1px)' : 'none',
++        borderRadius: 'var(--cth-radius-sm, 6px)',
++        boxShadow: palette.border === 'transparent' ? 'none' : `inset 0 0 0 1px ${palette.border}`,
++        transform: pressed && !disabled ? 'scale(0.98)' : 'none',
++        transition: 'background 120ms ease, box-shadow 120ms ease, transform 80ms ease',
+         fontFamily: 'var(--cth-font-ui)',
++        fontWeight: variant === 'primary' ? 600 : 500,
+         fontSize: size === 'lg' ? 'var(--cth-text-body-md)' : 'var(--cth-text-body-sm)',
+         cursor: disabled ? 'not-allowed' : 'pointer',
+         width: fullWidth ? '100%' : 'auto',
+         userSelect: 'none',
+-        // Height is fixed by the size variant above, so a label that wraps does
+-        // not make the button taller — the extra line simply prints through the
+-        // bottom border. Every label here is a short phrase ("Check for updates",
+-        // "reset & start over"), so wrapping is always a layout bug rather than a
+-        // wanted behaviour. Callers that genuinely want a multi-line button can
+-        // still override, since `style` spreads after this.
+         whiteSpace: 'nowrap',
+         ...style
+       }}
+diff --git a/src/renderer/src/components/PixelPanel.tsx b/src/renderer/src/components/PixelPanel.tsx
+index dce274502..c48586890 100644
+--- a/src/renderer/src/components/PixelPanel.tsx
++++ b/src/renderer/src/components/PixelPanel.tsx
+@@ -16,7 +16,7 @@ export interface PixelPanelProps {
+ const borderByVariant: Record<Variant, string> = {
+   default:  'var(--cth-panel-border)',
+   inset:    'var(--cth-panel-border-inset)',
+-  active:   'var(--cth-panel-border)',  // accent overlay added separately
++  active:   'var(--cth-panel-border)',
+   terminal: 'var(--cth-panel-border-terminal)',
+   dialog:   'var(--cth-panel-border-dialog)'
+ };
+@@ -26,7 +26,7 @@ const fillByVariant: Record<Variant, string> = {
+   inset:    'var(--cth-cream-200)',
+   active:   'var(--cth-cream-100)',
+   terminal: 'var(--cth-paper-100)',
+-  dialog:   'var(--cth-cream-50)'
++  dialog:   'var(--cth-cream-100)'
+ };
+ 
+ export function PixelPanel({
+@@ -40,18 +40,19 @@ export function PixelPanel({
+ }: PixelPanelProps) {
+   const baseStyle: CSSProperties = {
+     background: fillByVariant[variant],
+-    boxShadow: borderByVariant[variant],
++    boxShadow: variant === 'dialog'
++      ? `${borderByVariant[variant]}, var(--cth-shadow-hard)`
++      : borderByVariant[variant],
++    borderRadius: 'var(--cth-radius-md, 10px)',
+     padding: noPadding ? 0 : 'var(--cth-space-3)',
+     position: 'relative',
+     ...style
+   };
+ 
+-  // Active variant: paint accent over the middle border slot (3px ring at 1px inset)
+   if (variant === 'active' && accent) {
+     baseStyle.boxShadow = `
+-      inset 0 0 0 1px var(--cth-ink-100),
+-      inset 0 0 0 3px var(--cth-${accent}),
+-      inset 0 0 0 5px var(--cth-ink-900)`;
++      inset 0 0 0 1.5px var(--cth-${accent}),
++      0 4px 14px rgba(0, 0, 0, 0.16)`;
+   }
+ 
+   return (
+@@ -60,13 +61,17 @@ export function PixelPanel({
+         <div
+           style={{
+             margin: noPadding ? 0 : '-12px -12px 12px',
+-            padding: '6px 12px 4px',
+-            background: accent ? `var(--cth-${accent})` : 'var(--cth-cream-200)',
++            padding: '10px 14px',
++            borderTopLeftRadius: 'var(--cth-radius-md, 10px)',
++            borderTopRightRadius: 'var(--cth-radius-md, 10px)',
++            background: accent ? `var(--cth-${accent}-light)` : 'var(--cth-cream-200)',
+             color: 'var(--cth-ink-900)',
+             fontFamily: 'var(--cth-font-display)',
+-            fontSize: 'var(--cth-text-display-md)',
+-            lineHeight: 'var(--cth-lh-display-md)',
+-            boxShadow: 'inset 0 -1px 0 var(--cth-ink-900)'
++            fontSize: 12,
++            fontWeight: 700,
++            letterSpacing: '0.03em',
++            lineHeight: '18px',
++            boxShadow: 'inset 0 -1px 0 var(--cth-ink-100)'
+           }}
+         >
+           {title}
+diff --git a/src/renderer/src/components/SettingsModal.tsx b/src/renderer/src/components/SettingsModal.tsx
+index 2d0b46fba..daa49b241 100644
+--- a/src/renderer/src/components/SettingsModal.tsx
++++ b/src/renderer/src/components/SettingsModal.tsx
+@@ -10,6 +10,7 @@ import { PixelPanel } from './PixelPanel';
+ import { Icon } from './Icon';
+ import { useIntegrityIssues } from './integrityIssues';
+ import { GraphicsSetting } from './GraphicsSetting';
++import { useLiteMode, setLiteMode, useFloorMode, setFloorMode } from '@/design/performance';
+ import { CodexFoldersSection } from './CodexFoldersSection';
+ import { CodexMemorySwitches } from './settings/CodexMemorySwitches';
+ import { ResponseStyleSection } from './ResponseStyleSection';
+@@ -95,6 +96,8 @@ export function SettingsModal({ config, onClose, initialSection }: SettingsModal
+     statusDot, warnTile, dangerHead, errorText
+   } = settingsKit;
+   const { t, i18n } = useTranslation();
++  const liteMode = useLiteMode();
++  const floorModeNow = useFloorMode();
+   const godName = useStore((s) => s.agents.find((a) => a.isGod)?.name) ?? 'the orchestrator';
+   const [confirming, setConfirming] = useState(false);
+   const [busy, setBusy] = useState(false);
+@@ -679,6 +682,51 @@ export function SettingsModal({ config, onClose, initialSection }: SettingsModal
+                               {simpleMode ? t('common.on') : t('common.off')}
+                             </PixelButton>
+                           </div>
++                          {/* Lite Mode: reduces RAM/CPU (5k terminal scrollback, DOM terminal, lighter polling, no seasonal animations) */}
++                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
++                            <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
++                              <span style={{ fontSize: 13, lineHeight: '20px', color: 'var(--cth-ink-900)' }}>
++                                {i18n.language === 'ar' ? 'وضع الأداء الخفيف (Lite Mode)' : 'Lite Performance Mode'}
++                              </span>
++                              <span style={{ fontSize: 12, lineHeight: '16px', color: 'var(--cth-ink-500)' }}>
++                                {i18n.language === 'ar'
++                                  ? 'يقلل استهلاك الرام والمعالج (5 آلاف سطر للتيرمينال، بدون WebGL، وتحديث أهدأ في الخلفية). يُطبّق على النوافذ الجديدة.'
++                                  : 'Cuts RAM & CPU usage (5k terminal buffer, DOM renderer, lighter polling, no seasonal FX). Applies to new terminals.'}
++                              </span>
++                            </div>
++                            <PixelButton variant={liteMode ? 'primary' : 'secondary'} size="sm" onClick={() => setLiteMode(!liteMode)}>
++                              {liteMode ? t('common.on') : t('common.off')}
++                            </PixelButton>
++                          </div>
++                          {/* Office Floor Engine: Lite Studio (CSS) vs Classic Pixi (2D) */}
++                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
++                            <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
++                              <span style={{ fontSize: 13, lineHeight: '20px', color: 'var(--cth-ink-900)' }}>
++                                {i18n.language === 'ar' ? 'واجهة المكتب (Office Floor)' : 'Office Floor Engine'}
++                              </span>
++                              <span style={{ fontSize: 12, lineHeight: '16px', color: 'var(--cth-ink-500)' }}>
++                                {i18n.language === 'ar'
++                                  ? 'اختر واجهة Studio الخفيفة بدون كارت شاشة، أو مكتب البكسل الكلاسيكي (Pixi).'
++                                  : 'Choose the lightweight zero-WebGL Studio floor, or the Classic 2D Pixi canvas.'}
++                              </span>
++                            </div>
++                            <div style={{ display: 'inline-flex', gap: 4, flexShrink: 0 }}>
++                              <PixelButton
++                                variant={floorModeNow === 'lite' ? 'primary' : 'secondary'}
++                                size="sm"
++                                onClick={() => setFloorMode('lite')}
++                              >
++                                {i18n.language === 'ar' ? 'Lite Studio' : 'Lite Studio (CSS)'}
++                              </PixelButton>
++                              <PixelButton
++                                variant={floorModeNow === 'pixi' ? 'primary' : 'secondary'}
++                                size="sm"
++                                onClick={() => setFloorMode('pixi')}
++                              >
++                                {i18n.language === 'ar' ? 'Classic Pixi' : 'Classic Pixi (2D)'}
++                              </PixelButton>
++                            </div>
++                          </div>
+                           {/* Graphics: Auto, GPU or CPU only, from the next start. */}
+                           <GraphicsSetting />
+                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+diff --git a/src/renderer/src/components/SpritePortrait.tsx b/src/renderer/src/components/SpritePortrait.tsx
+index adabadfbd..345d741f3 100644
+--- a/src/renderer/src/components/SpritePortrait.tsx
++++ b/src/renderer/src/components/SpritePortrait.tsx
+@@ -1,61 +1,60 @@
+ import { useEffect, useRef, useSyncExternalStore } from 'react';
+-import type { OfficeCharacterName } from '@/scene/office/castRoster';
+-/* Size only. The PAINTER is loaded dynamically below, so portraitArt (hundreds
+-   of lines of procedural sprite drawing) is fetched only when a portrait is
+-   drawn. See castRoster.ts for why these two constants live there. */
+-import { PORTRAIT_W, PORTRAIT_H } from '@/scene/office/castRoster';
++import { isBuiltinCharacter, PORTRAIT_W, PORTRAIT_H, type OfficeCharacterName } from '@/scene/office/castRoster';
++import { CUSTOM_PREFIX, isCustomAvatarId } from '@shared/avatars';
+ import { useSeason } from '@/design/season';
+-import { avatarsVersion, subscribeAvatars } from '@/scene/office/avatarRegistry';
++import { avatarsVersion, getCustomAvatar, subscribeAvatars } from '@/scene/office/avatarRegistry';
++import { ModernAvatar } from './ModernAvatars';
+ 
+ const FRAME_W = PORTRAIT_W;
+ const FRAME_H = PORTRAIT_H;
+ 
+-/** Pixels per source pixel for a box `boxPx` tall: the NEAREST WHOLE multiple
+- *  of the native frame height, never below 1. A fractional blit with smoothing
+- *  off drops sprite rows unevenly, so the face comes out mangled AND small. */
+ function snapPortraitScale(boxPx: number): number {
+   return Math.max(1, Math.round(boxPx / FRAME_H));
+ }
+ 
+-/** Backing scale for a box SMALLER than one native frame, where no whole
+- *  multiple can fit the box: paint at 2x and let the browser downsample
+- *  smoothly, which keeps every feature instead of dropping rows. */
+ const SUB_NATIVE_SCALE = 2;
+ 
+ export interface SpritePortraitProps {
+   character: OfficeCharacterName;
+-  /** Pixels per source pixel. Whole numbers are exact; half-steps (1.5, 2.5)
+-   *  double every other row, which pixel art survives. The blit runs with
+-   *  smoothing off, so nothing here is ever interpolated. */
++  /** Pixels per source pixel for legacy/preset pixel portraits; also used to
++   *  derive a square display size when `size` is omitted. */
+   scale?: number;
+-  /** Fit the sprite to a box `size` px tall. At or above the native frame
+-   *  height the scale snaps to a whole multiple and the canvas IS that snapped
+-   *  box, pixelated. Below it the sprite is painted at SUB_NATIVE_SCALE and
+-   *  downsampled smoothly into the box, because no whole multiple fits.
+-   *  Omitted, `scale` decides. */
++  /** Target square display size in px. */
+   size?: number;
+   background?: string;
++  rounded?: number;
+ }
+ 
+-/** An agent's identity tile: the static standing portrait, composed
+- *  procedurally in portraitArt. */
++/**
++ * Renders an agent's avatar:
++ * 1. Custom uploaded photo (`custom:<id>` with `imageDataUrl`) -> crisp <img>.
++ * 2. Built-in cast (`michael`..`meredith`) -> lightweight inline SVG `ModernAvatar`.
++ * 3. Legacy custom pixel recipe or `preset:<n>` -> lazy-loaded `portraitArt` canvas.
++ */
+ export function SpritePortrait({
+   character,
+   scale = 2,
+   size,
+-  background = 'transparent'
++  background = 'transparent',
++  rounded = 8
+ }: SpritePortraitProps) {
+   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+-  // Halloween dresses the cast (costumes.ts), so a season change repaints.
+   const season = useSeason();
++  const avatarsAt = useSyncExternalStore(subscribeAvatars, avatarsVersion);
++
++  const customPhoto = isCustomAvatarId(character)
++    ? getCustomAvatar(character.slice(CUSTOM_PREFIX.length))
++    : undefined;
++
++  const boxSize = size ?? Math.round(FRAME_H * scale);
++  const isBuiltin = isBuiltinCharacter(character);
++  const needsCanvas = !customPhoto?.imageDataUrl && !isBuiltin;
++
+   const subNative = size !== undefined && size < FRAME_H;
+   const paintScale = size === undefined ? scale : subNative ? SUB_NATIVE_SCALE : snapPortraitScale(size);
+-  // A `custom:<id>` character repaints when that avatar is edited or removed.
+-  // Built-ins never change, so for them this is one extra dependency that
+-  // never fires.
+-  const avatarsAt = useSyncExternalStore(subscribeAvatars, avatarsVersion);
+ 
+   useEffect(() => {
++    if (!needsCanvas) return;
+     const canvas = canvasRef.current;
+     if (!canvas) return;
+     const ctx = canvas.getContext('2d');
+@@ -71,17 +70,33 @@ export function SpritePortrait({
+       .then(({ paintPortrait }) => { if (!cancelled) paintPortrait(ctx, character, paintScale); })
+       .catch(() => { /* chunk load race */ });
+     return () => { cancelled = true; };
+-  }, [character, paintScale, background, avatarsAt, season]);
++  }, [needsCanvas, character, paintScale, background, avatarsAt, season]);
++
++  if (customPhoto?.imageDataUrl) {
++    return (
++      <img
++        src={customPhoto.imageDataUrl}
++        alt={customPhoto.name}
++        style={{
++          width: boxSize,
++          height: boxSize,
++          objectFit: 'cover',
++          borderRadius: rounded,
++          display: 'block',
++          flexShrink: 0,
++          imageRendering: 'auto',
++          background
++        }}
++      />
++    );
++  }
++
++  if (isBuiltin) {
++    return <ModernAvatar character={character} size={boxSize} rounded={rounded} />;
++  }
+ 
+-  // A fractional scale can land on a fractional pixel count; the canvas
+-  // attributes are integers either way, so round once and use the same number
+-  // for the backing store and the CSS box (a mismatch is what makes pixel art
+-  // blurry).
+   const w = Math.round(FRAME_W * paintScale);
+   const h = Math.round(FRAME_H * paintScale);
+-  // The CSS box equals the backing store, except below one native frame: the
+-  // whole-multiple backing store shrinks smoothly into the box the caller
+-  // asked for, which reads clearer at that size than dropped pixel rows.
+   const cssW = subNative ? Math.round(size * (FRAME_W / FRAME_H)) : w;
+   const cssH = subNative ? size : h;
+ 
+@@ -90,10 +105,10 @@ export function SpritePortrait({
+       ref={canvasRef}
+       width={w}
+       height={h}
++      className={subNative ? undefined : 'cth-pixelated'}
+       style={{
+         width: cssW,
+         height: cssH,
+-        imageRendering: subNative ? 'auto' : 'pixelated',
+         flexShrink: size !== undefined ? 0 : undefined
+       }}
+     />
+diff --git a/src/renderer/src/components/terminalPool.ts b/src/renderer/src/components/terminalPool.ts
+index 8fa0aa762..a2c967b96 100644
+--- a/src/renderer/src/components/terminalPool.ts
++++ b/src/renderer/src/components/terminalPool.ts
+@@ -27,6 +27,7 @@ import {
+ } from '@shared/terminalPaths';
+ import { confirmedTerminalLine, createTerminalMouseLinkGate, rangesOverlap } from '@shared/terminalBufferLinks';
+ import { ownerOfPath } from '@/ide/ownerOfPath';
++import { isLiteMode } from '@/design/performance';
+ import {
+   createTerminalRecoveryState,
+   normalizePtyChunk,
+@@ -166,9 +167,9 @@ export function acquireTerminal(ptyId: string, theme?: ThemeMap, fontSize = 14):
+     fontFamily: '"JetBrains Mono", "SF Mono", Menlo, monospace',
+     fontSize,
+     lineHeight: 1.0,
+-    cursorBlink: true,
++    cursorBlink: !isLiteMode(),
+     cursorStyle: 'block',
+-    scrollback: 100000,
++    scrollback: isLiteMode() ? 5000 : 25000,
+     // Guarantee legible text no matter what colors a running program sets.
+     // When a program paints a coloured cell background (e.g. a git-diff add line
+     // with a green bg, or a yellow-highlighted line) while leaving the default
+@@ -928,12 +929,9 @@ export function dismissTerminalPicker(ptyId: string): void {
+  *  rather than leave a black terminal. */
+ function leaseWebglRenderer(entry: TerminalEntry): void {
+   if (entry.webgl) return;
+-  // Arabic mode wants the DOM renderer ON PURPOSE: rows become real text nodes,
+-  // so the browser's own engine does shaping and (with the CSS in
+-  // design/global.css) bidi — what the WebGL cell painter structurally cannot
+-  // (xterm.js has no bidi: xtermjs/xterm.js#701). Skipping the lease IS the
+-  // feature, not a fallback.
+-  if (isArabicTerminalEnabled()) return;
++  // Arabic mode wants the DOM renderer ON PURPOSE, and Lite Mode skips WebGL
++  // contexts entirely so terminals consume minimal GPU/RAM.
++  if (isArabicTerminalEnabled() || isLiteMode()) return;
+   try {
+     const webgl = new WebglAddon();
+     webgl.onContextLoss(() => {
+diff --git a/src/renderer/src/design/global.css b/src/renderer/src/design/global.css
+index beca5efaf..4924c34c5 100644
+--- a/src/renderer/src/design/global.css
++++ b/src/renderer/src/design/global.css
+@@ -24,22 +24,17 @@ option:disabled { color: var(--cth-ink-500); }
+ html, body, #root {
+   margin: 0;
+   height: 100%;
+-  background: var(--cth-cream-100);
++  background: var(--cth-cream-50);
+   color: var(--cth-ink-900);
+   font-family: var(--cth-font-ui);
+   font-size: var(--cth-text-body-md);
+   line-height: var(--cth-lh-body-md);
+   overflow: hidden;
++  -webkit-font-smoothing: antialiased;
+ }
+ 
+ body {
+-  /* tiny diagonal cream noise — pure CSS, no images */
+-  background-image:
+-    repeating-linear-gradient(
+-      45deg,
+-      rgba(232, 217, 160, 0.20) 0 1px,
+-      transparent 1px 6px
+-    );
++  background: var(--cth-cream-50);
+ }
+ 
+ button, input, textarea, select {
+@@ -51,97 +46,65 @@ button, input, textarea, select {
+ /* Belt + suspenders for the caret: follow the ink, never the UA scheme. */
+ input, textarea { caret-color: var(--cth-ink-900); }
+ 
+-/* The MOUSE text-select pointer (the I-beam) is a different beast from the
+-   caret: it comes from the OS cursor scheme, which `color-scheme` can't touch.
+-   On Windows several schemes (and HiDPI variants) draw it white with a hairline
+-   outline — invisible hovering over our cream inputs. Replace it with our own
+-   inked I-beam wearing a cream halo, so it reads on cream AND on the dark
+-   terminal. Falls back to the UA `text` cursor if SVG cursors are unavailable. */
++/* Keep native text cursor clean across dark & light studio themes */
+ input, textarea, [contenteditable='true'] {
+-  cursor: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='17' height='18'><g fill='none' stroke='%23fdf6e3' stroke-width='4' stroke-linecap='round'><path d='M5 2.5h7M8.5 3v12M5 15.5h7'/></g><g fill='none' stroke='%23261d31' stroke-width='1.6' stroke-linecap='round'><path d='M5 2.5h7M8.5 3v12M5 15.5h7'/></g></svg>") 8 9, text;
++  cursor: text;
+ }
+ 
+ /* Command Center tab bar scrolls horizontally when it overflows a narrow
+-   sidebar; hide the scrollbar (overlay on mac, hidden elsewhere) — scroll with
+-   trackpad / Shift+wheel, like a browser tab strip. */
++   sidebar; hide the scrollbar — scroll with trackpad / Shift+wheel. */
+ .cth-tabbar { scrollbar-width: none; -ms-overflow-style: none; }
+ .cth-tabbar::-webkit-scrollbar { height: 0; display: none; }
+ 
+-/* Same treatment for a vertical list (the fullscreen agent roster): still
+-   scrollable by wheel/trackpad, but the bar itself never takes a slice out of an
+-   already narrow rail. */
+ .cth-scroll-hidden { scrollbar-width: none; -ms-overflow-style: none; }
+ .cth-scroll-hidden::-webkit-scrollbar { width: 0; height: 0; display: none; }
+ 
+-/* Pixel-snapping for any rasterised content */
+-canvas, img, svg { image-rendering: pixelated; image-rendering: crisp-edges; }
++/* Pixel-snapping only for explicit legacy pixel canvases (so SVG & photo avatars stay crisp) */
++.cth-pixelated { image-rendering: pixelated; image-rendering: crisp-edges; }
+ 
+-/* Focus ring — 2px outer offset, ink */
++/* Focus ring */
+ :focus-visible {
+-  outline: 1px solid var(--cth-ink-300);
++  outline: 1.5px solid var(--cth-brand, var(--cth-accent));
+   outline-offset: 2px;
+ }
+ 
+-/* Text inputs — resting border faint, focused border dark and thicker.
+-   The resting 1px ink-100 is deliberately quiet so a panel full of boxes stays
+-   calm, but that left NOTHING saying which box has the keyboard: these inputs
+-   set `outline: none` (the global focus ring above sits OUTSIDE the inset
+-   border and reads as detached from it), so the browser's own signal was gone
+-   too. Focus now darkens and thickens the inset border instead.
+-
+-   Inset, so 1px to 2px changes no geometry and the text does not shift when you
+-   click into the box. Both :focus and :focus-visible: a textarea you clicked
+-   into is exactly as focused as one you tabbed into, and here we WANT the mouse
+-   case — it is the one the founder is looking at while typing. */
+-.cth-input { box-shadow: inset 0 0 0 1px var(--cth-ink-100); }
+-.cth-input:focus,
+-.cth-input:focus-visible { box-shadow: inset 0 0 0 2px var(--cth-ink-700); }
+-
+-/* Custom scrollbar — chunky, pixel-feel */
+-::-webkit-scrollbar { width: 12px; height: 12px; }
+-::-webkit-scrollbar-track {
+-  background: var(--cth-cream-200);
++.cth-input {
++  border-radius: var(--cth-radius-sm, 6px);
+   box-shadow: inset 0 0 0 1px var(--cth-ink-100);
++  transition: box-shadow 120ms ease;
++}
++.cth-input:focus,
++.cth-input:focus-visible {
++  box-shadow: inset 0 0 0 1.5px var(--cth-brand, var(--cth-accent));
+ }
++
++/* Sleek modern scrollbar */
++::-webkit-scrollbar { width: 6px; height: 6px; }
++::-webkit-scrollbar-track { background: transparent; }
+ ::-webkit-scrollbar-thumb {
+-  background: var(--cth-ink-700);
+-  box-shadow: inset 0 0 0 1px var(--cth-ink-300);
++  background: var(--cth-ink-300);
++  border-radius: 999px;
+ }
+-::-webkit-scrollbar-thumb:hover { background: var(--cth-ink-900); }
++::-webkit-scrollbar-thumb:hover { background: var(--cth-ink-500); }
+ 
+-/* commit-graph (open-source git visualiser) — harmonise with the pixel theme */
+-/* Commit history. The `* { font-family: … !important }` blanket that used to live
+-   here existed to reach inside the third-party commit-graph widget; the rows are
+-   ours now, so fonts are set per element and the override would only fight the
+-   monospace on hashes and timestamps. */
++/* commit-graph */
+ .cth-commit-graph {
+   background: var(--cth-paper-100);
+   font-family: var(--cth-font-ui);
+   color: var(--cth-ink-900);
+ }
+-/* Row hover — the whole line is the click target for opening a commit. */
+ .cth-commit-graph > div:hover { background: var(--cth-cream-200); }
+ 
+ /* Drag region for hidden inset title bar (mac) */
+ .cth-titlebar-drag { -webkit-app-region: drag; }
+ .cth-titlebar-nodrag { -webkit-app-region: no-drag; }
+-/* Off the Mac the app's bar is the window's top row (design/windowChrome.ts): no inset for the traffic lights
+-   at the left, and the width of the system's window controls kept free at the right. */
+ :root.cth-own-frame .cth-window-bar {
+   padding-left: 10px !important;
+   padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 6px) !important;
+ }
+-/* A gradient bar (Classic, focus mode) is drawn flat in cream 200 off the Mac, the colour it names for the system's
+-   controls, so the two are one colour with no seam at the top (Pam's limits-bar section G). The Mac keeps the gradient. */
+-:root.cth-own-frame .cth-window-bar.cth-window-bar-flat { background: var(--cth-cream-200) !important; }
+-
+-/* In-app tooltip for title-bar controls.
+-   The native `title` attribute does not reliably render on buttons inside the
+-   hiddenInset title bar, so those labels were correct in the markup and simply
+-   invisible in the running app. CSS-only on purpose: no state, no re-render, and
+-   nothing for the drag region to swallow. Usage: className="cth-tip"
+-   data-tip="…". Keep aria-label for screen readers; drop `title` so a native
+-   tooltip can never double up on this one. */
++:root.cth-own-frame .cth-window-bar.cth-window-bar-flat { background: var(--cth-cream-100) !important; }
++
++/* In-app tooltip for title-bar controls. */
+ .cth-tip { position: relative; }
+ .cth-tip::after {
+   content: attr(data-tip);
+@@ -149,30 +112,24 @@ canvas, img, svg { image-rendering: pixelated; image-rendering: crisp-edges; }
+   top: calc(100% + 6px);
+   right: 0;
+   white-space: nowrap;
+-  padding: 3px 7px 2px;
++  padding: 4px 8px;
++  border-radius: var(--cth-radius-sm, 6px);
+   font-family: var(--cth-font-ui);
+   font-size: 11px;
+   line-height: 16px;
+-  color: var(--cth-cream-100);
+-  background: var(--cth-ink-900);
+-  box-shadow: inset 0 0 0 1px var(--cth-ink-700);
++  color: var(--cth-ink-900);
++  background: var(--cth-cream-200);
++  box-shadow: inset 0 0 0 1px var(--cth-ink-300), 0 4px 12px rgba(0, 0, 0, 0.25);
+   opacity: 0;
+   pointer-events: none;
+-  /* Delay matches the native tooltip feel, so it does not flash while the
+-     pointer is just crossing the title bar on its way somewhere else. */
+-  transition: opacity 90ms ease-out 400ms;
++  transition: opacity 90ms ease-out 350ms;
+   z-index: 100;
+ }
+ .cth-tip:hover::after,
+ .cth-tip:focus-visible::after { opacity: 1; }
+ 
+-/* Left-anchored variant, for a tip on a control that is NOT near the right edge
+-   — the default right:0 would run the bubble off toward the sidebar. */
+ .cth-tip-left::after { left: 0; right: auto; }
+ 
+-/* Wrapping variant. `nowrap` is right for a two-word title-bar hint and wrong
+-   for a sentence that has to say what a button actually does: at 60+ characters
+-   a nowrap bubble is wider than the panel it explains. */
+ .cth-tip-wrap::after {
+   white-space: normal;
+   width: max-content;
+@@ -180,17 +137,13 @@ canvas, img, svg { image-rendering: pixelated; image-rendering: crisp-edges; }
+   line-height: 15px;
+ }
+ 
+-/* Settings (gear) button in the title bar — a clear bordered chip with a
+-   neo-brutalist hover (lemon fill + offset shadow) so it reads as a button. */
+-.cth-settings-btn { transition: background 80ms steps(2), box-shadow 80ms steps(2), transform 80ms steps(2); }
++.cth-settings-btn { transition: background 120ms ease, box-shadow 120ms ease; }
+ .cth-settings-btn:hover {
+-  background: var(--cth-lemon) !important;
+-  box-shadow: inset 0 0 0 1px var(--cth-ink-300), 2px 2px 0 0 var(--cth-ink-900) !important;
+-  transform: translate(-1px, -1px);
++  background: var(--cth-cream-200) !important;
++  box-shadow: inset 0 0 0 1px var(--cth-brand, var(--cth-accent)) !important;
+ }
+ .cth-settings-btn:active {
+-  transform: translate(0, 0);
+-  box-shadow: inset 0 0 0 1px var(--cth-ink-300) !important;
++  background: var(--cth-cream-300) !important;
+ }
+ 
+ /* Keyframes — pixel-style: step-based, no easing */
+diff --git a/src/renderer/src/design/performance.ts b/src/renderer/src/design/performance.ts
+new file mode 100644
+index 000000000..927766fa2
+--- /dev/null
++++ b/src/renderer/src/design/performance.ts
+@@ -0,0 +1,90 @@
++/**
++ * Performance & Floor Engine preferences (Lite Studio).
++ *
++ * Keeps CPU and memory footprint minimal on modest / CPU-only machines:
++ * - `liteMode` (default true): caps terminal scrollback to 5,000 lines, disables
++ *   blinking cursor & per-terminal WebGL contexts (uses lightweight DOM renderer),
++ *   slows background polling timers, skips seasonal overlays, and caps Pixi FPS
++ *   at 12 when Classic Pixi is opened.
++ * - `floorMode` ('lite' | 'pixi', default 'lite' when liteMode is on): swaps the
++ *   PixiJS/WebGL 2D canvas for a zero-rAF CSS/DOM Lite Studio floor, while letting
++ *   the user toggle back to Classic Pixi in one click.
++ */
++import { useSyncExternalStore } from 'react';
++
++export type FloorMode = 'lite' | 'pixi';
++
++const LITE_KEY = 'cth.liteMode';
++const FLOOR_KEY = 'cth.floorMode';
++
++function loadLiteMode(): boolean {
++  try {
++    const v = window.localStorage.getItem(LITE_KEY);
++    if (v === '0' || v === 'false') return false;
++  } catch { /* SSR/tests */ }
++  return true;
++}
++
++function loadFloorMode(lite: boolean): FloorMode {
++  try {
++    const v = window.localStorage.getItem(FLOOR_KEY);
++    if (v === 'lite' || v === 'pixi') return v;
++  } catch { /* SSR/tests */ }
++  return lite ? 'lite' : 'pixi';
++}
++
++let lite: boolean = loadLiteMode();
++let floor: FloorMode = loadFloorMode(lite);
++const subscribers = new Set<() => void>();
++
++function emit(): void {
++  subscribers.forEach((fn) => fn());
++}
++
++export function isLiteMode(): boolean {
++  return lite;
++}
++
++export function setLiteMode(next: boolean): void {
++  if (next === lite) return;
++  lite = next;
++  try { window.localStorage.setItem(LITE_KEY, next ? '1' : '0'); } catch { /* noop */ }
++  emit();
++}
++
++export function useLiteMode(): boolean {
++  return useSyncExternalStore(
++    (onChange) => {
++      subscribers.add(onChange);
++      return () => subscribers.delete(onChange);
++    },
++    () => lite
++  );
++}
++
++export function floorMode(): FloorMode {
++  return floor;
++}
++
++export function setFloorMode(next: FloorMode): void {
++  if (next === floor) return;
++  floor = next;
++  try { window.localStorage.setItem(FLOOR_KEY, next); } catch { /* noop */ }
++  emit();
++}
++
++export function toggleFloorMode(): FloorMode {
++  const next: FloorMode = floor === 'lite' ? 'pixi' : 'lite';
++  setFloorMode(next);
++  return next;
++}
++
++export function useFloorMode(): FloorMode {
++  return useSyncExternalStore(
++    (onChange) => {
++      subscribers.add(onChange);
++      return () => subscribers.delete(onChange);
++    },
++    () => floor
++  );
++}
+diff --git a/src/renderer/src/design/surfaceTheme.ts b/src/renderer/src/design/surfaceTheme.ts
+index 1ea41e659..5f5fc69ab 100644
+--- a/src/renderer/src/design/surfaceTheme.ts
++++ b/src/renderer/src/design/surfaceTheme.ts
+@@ -47,9 +47,9 @@ const SURFACE_TOKENS = {
+ } as const;
+ 
+ const SURFACE_FALLBACK = {
+-  background: '#FCFAF0', foreground: '#1A1320', selectionBackground: '#FFEC99',
+-  border: '#A899B5', dim: '#6B5878', gutter: '#FFF8E7', lineHighlight: '#FFF8E7',
+-  cursor: '#D96A62'
++  background: '#0E131D', foreground: '#EEF2F8', selectionBackground: '#20293D',
++  border: '#374561', dim: '#7E8DA6', gutter: '#111622', lineHighlight: '#171E2E',
++  cursor: '#818CF8'
+ };
+ 
+ export type Surface = Record<keyof typeof SURFACE_TOKENS, string>;
+@@ -66,26 +66,22 @@ export interface AnsiSet {
+   brightBlue: string; brightMagenta: string; brightCyan: string; brightWhite: string;
+ }
+ 
+-/* Office light — the ANSI "white"/"yellow"/bright slots are remapped to readable
+-   dark inks: programs that print white or pale-yellow text (expecting a dark
+-   terminal) were otherwise invisible on cream. minimumContrastRatio (terminalPool)
+-   adjusts per-cell foreground on top of this. */
++/* Office light — readable dark inks on Clean Light Studio */
+ const OFFICE_LIGHT: AnsiSet = {
+-  black: '#1A1320', red: '#D1453B', green: '#20904B', yellow: '#9C6B00',
+-  blue: '#2B6CB0', magenta: '#8A5CF0', cyan: '#1F9C94', white: '#3A2F44',
+-  brightBlack: '#6B5878', brightRed: '#E0584E', brightGreen: '#2E9E54',
+-  brightYellow: '#B8860B', brightBlue: '#3B7DC4', brightMagenta: '#9B72F2',
+-  brightCyan: '#2BA89F', brightWhite: '#1A1320'
++  black: '#0F172A', red: '#DC2626', green: '#059669', yellow: '#B45309',
++  blue: '#2563EB', magenta: '#7C3AED', cyan: '#0891B2', white: '#334155',
++  brightBlack: '#64748B', brightRed: '#EF4444', brightGreen: '#10B981',
++  brightYellow: '#D97706', brightBlue: '#3B82F6', brightMagenta: '#8B5CF6',
++  brightCyan: '#06B6D4', brightWhite: '#0F172A'
+ };
+ 
+-/* Office dark — muted: recognisable hues, no fluorescing on the
+-   dark ground; brights are one legible step up, not pastels. */
++/* Modern Dark Studio ANSI palette */
+ const OFFICE_DARK: AnsiSet = {
+-  black: '#222229', red: '#E08C82', green: '#74C096', yellow: '#CFAA57',
+-  blue: '#6FB3C4', magenta: '#A896E3', cyan: '#6FB3C4', white: '#DEDBD6',
+-  brightBlack: '#96919F', brightRed: '#EBA39C', brightGreen: '#96CDA9',
+-  brightYellow: '#E5C87E', brightBlue: '#8FC5D1', brightMagenta: '#C0B3EB',
+-  brightCyan: '#8FC5D1', brightWhite: '#EFEDE9'
++  black: '#151C2B', red: '#F87171', green: '#34D399', yellow: '#F5B749',
++  blue: '#38BDF8', magenta: '#A78BFA', cyan: '#2DD4BF', white: '#E2E8F0',
++  brightBlack: '#7E8DA6', brightRed: '#FCA5A5', brightGreen: '#6EE7B7',
++  brightYellow: '#FCD34D', brightBlue: '#7DD3FC', brightMagenta: '#C4B5FD',
++  brightCyan: '#5EEAD4', brightWhite: '#F8FAFC'
+ };
+ 
+ const ANSI: Record<AppTheme, AnsiSet> = { light: OFFICE_LIGHT, dark: OFFICE_DARK };
+diff --git a/src/renderer/src/design/theme.ts b/src/renderer/src/design/theme.ts
+index 248010c24..96b7e70cf 100644
+--- a/src/renderer/src/design/theme.ts
++++ b/src/renderer/src/design/theme.ts
+@@ -24,7 +24,7 @@ function load(): AppTheme {
+     const v = window.localStorage.getItem(LS_KEY) ?? window.localStorage.getItem(LEGACY_LS_KEY);
+     if (v === 'dark' || v === 'light') return v;
+   } catch { /* noop */ }
+-  return 'light';
++  return 'dark';
+ }
+ 
+ let theme: AppTheme = load();
+diff --git a/src/renderer/src/design/tokens.css b/src/renderer/src/design/tokens.css
+index d49014c00..6d835e30e 100644
+--- a/src/renderer/src/design/tokens.css
++++ b/src/renderer/src/design/tokens.css
+@@ -1,46 +1,43 @@
+-/* Design tokens — mirrors tokens.ts. Update both together. */
++/* Design tokens — Modern Studio (Dark default + Clean Light). Mirrors tokens.ts. */
+ :root {
+-  /* Base */
+-  --cth-cream-50:  #FFFDF5;
+-  --cth-cream-100: #FFF8E7;
+-  --cth-cream-200: #F4E9C7;
+-  --cth-cream-300: #E8D9A0;
+-  --cth-paper-100: #FCFAF0;
+-  --cth-paper-200: #F0EAD2;
+-
+-  /* Ink */
+-  --cth-ink-900: #1A1320;
+-  --cth-ink-700: #3D2E4A;
+-  --cth-ink-500: #6B5878;
+-  --cth-ink-300: #A899B5;
+-  --cth-ink-100: #D9CFE0;
+-
+-  /* Accents — v0.3.4 recalibration: same hues, professional saturation.
+-     The originals (#FFD93D, #FF6B6B, …) were full-saturation arcade tones that
+-     read as noise at UI density; these sit in the calmer band that products
+-     like Linear/Radix use — recognizable color, no glare. */
+-  --cth-coral: #D96A62;       --cth-coral-light: #F3D3CD;
+-  --cth-mint:  #5CA97A;       --cth-mint-light:  #D2E7DA;
+-  --cth-sky:   #4F9FAF;       --cth-sky-light:   #CFE5E9;
+-  --cth-lemon: #DCAB3C;       --cth-lemon-light: #F3E4BC;
+-  --cth-lilac: #9482D3;       --cth-lilac-light: #E0DAF2;
+-  --cth-peach: #D99168;       --cth-peach-light: #F3DACA;
+-
+-  /* Status — same recalibration; hue meanings unchanged */
+-  --cth-status-idle:     #A199AB;
+-  --cth-status-sleeping: var(--cth-status-idle);
++  /* Clean Light Studio Base */
++  --cth-cream-50:  #FFFFFF;
++  --cth-cream-100: #F7F8FA;
++  --cth-cream-200: #EEF1F6;
++  --cth-cream-300: #E2E7F0;
++  --cth-paper-100: #FFFFFF;
++  --cth-paper-200: #F3F5F9;
++
++  /* Light Studio Ink */
++  --cth-ink-900: #0F172A;
++  --cth-ink-700: #334155;
++  --cth-ink-500: #64748B;
++  --cth-ink-300: #CBD5E1;
++  --cth-ink-100: #E2E8F0;
++
++  /* Studio Accents (Light) */
++  --cth-coral: #E11D48;       --cth-coral-light: #FFE4E6;
++  --cth-mint:  #10B981;       --cth-mint-light:  #D1FAE5;
++  --cth-sky:   #0284C7;       --cth-sky-light:   #E0F2FE;
++  --cth-lemon: #D97706;       --cth-lemon-light: #FEF3C7;
++  --cth-lilac: #6366F1;       --cth-lilac-light: #E0E7FF;
++  --cth-peach: #EA580C;       --cth-peach-light: #FFEDD5;
++
++  /* Status */
++  --cth-status-idle:       #94A3B8;
++  --cth-status-sleeping:   var(--cth-status-idle);
+   --cth-status-sleeping-tint: var(--cth-status-idle-tint);
+-  --cth-dot-idle:        var(--cth-status-idle);      /* 0.5.3 bug 16, see the professional blocks */
+-  --cth-status-thinking: #4F9FAF;
+-  --cth-status-working:  #DCAB3C;
+-  --cth-dot-working:     var(--cth-status-working);
+-  --cth-status-waiting:  #6D87D6;
+-  --cth-status-blocked:  #D96A62;
+-  --cth-status-success:  #5CA97A;
+-  --cth-status-ghost:    #D9D3DE;
+-  --cth-status-compacting: #8F7CC7; /* #5C — mid-/compact, "boxing up context" */
+-  --cth-status-looping:    #D6903F; /* #5C — circuit-breaker armed (runaway) */
+-  --cth-status-typing:     #C89838; /* unsent text on the prompt — queue is held */
++  --cth-dot-idle:          var(--cth-status-idle);
++  --cth-status-thinking:   #0EA5E9;
++  --cth-status-working:    #F59E0B;
++  --cth-dot-working:       var(--cth-status-working);
++  --cth-status-waiting:    #6366F1;
++  --cth-status-blocked:    #EF4444;
++  --cth-status-success:    #10B981;
++  --cth-status-ghost:      #CBD5E1;
++  --cth-status-compacting: #8B5CF6;
++  --cth-status-looping:    #F97316;
++  --cth-status-typing:     #EAB308;
+ 
+   /* Spacing */
+   --cth-space-0: 0px;
+@@ -53,152 +50,106 @@
+   --cth-space-7: 48px;
+   --cth-space-8: 64px;
+ 
+-  /* Type — v0.3.4: Press Start 2P stays as the BRAND face for small caps
+-     labels; everything the user actually reads is Inter (UI) and JetBrains
+-     Mono (code/terminal). Pixelify/VT323 were the main readability drag. */
+-  /* Press Start 2P is latin-only by design. CJK and Arabic text in a display
+-     slot falls through to a system face rather than to generic monospace. */
+-  --cth-font-display: "Press Start 2P", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Geeza Pro", "Noto Naskh Arabic", "Segoe UI Historic", monospace;
+-  --cth-font-ui:      "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Geeza Pro", "Noto Naskh Arabic", "Segoe UI Historic", sans-serif;
+-  --cth-font-mono:    "JetBrains Mono", ui-monospace, "SF Mono", Menlo, "PingFang SC", "Microsoft YaHei", "Noto Sans Mono CJK SC", "Noto Sans CJK SC", "Geeza Pro", "Noto Naskh Arabic", "Segoe UI Historic", monospace;
+-
+-  /* FIGURES (v0.4.9 phase 7, founder 3 Sep 2026: "the terminal's font is used
+-     for the app's figures, so the sidebar and the terminal agree").
+-
+-     Every NUMBER the app draws reads in the terminal's face: a queue position
+-     in the composer, a token total on an agent card, a percent under a context
+-     meter, a count in the rail. The reason is not decoration. Inter's digits
+-     are proportional, so a figure beside a figure in Inter does not line up and
+-     does not match the same figure one pane to the right, where the terminal is
+-     showing it in JetBrains Mono. Two faces for one kind of fact reads as two
+-     kinds of fact.
+-
+-     An ALIAS, not a fourth stack. Pointing it at the mono stack is the whole
+-     point: xterm is handed "JetBrains Mono" first (src/renderer/src/components/
+-     terminalPool.ts) and so is this, and when that stack moves both move
+-     together. A second literal list here would be a promise that drifts. */
++  /* Radius */
++  --cth-radius-sm:   6px;
++  --cth-radius-md:   10px;
++  --cth-radius-lg:   14px;
++  --cth-radius-pill: 999px;
++
++  /* Typography — Modern clean sans + Arabic fallback + JetBrains Mono */
++  --cth-font-display: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "Cairo", "Noto Naskh Arabic", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
++  --cth-font-ui:      "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "Cairo", "Noto Naskh Arabic", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
++  --cth-font-mono:    "JetBrains Mono", ui-monospace, "SF Mono", Menlo, "Noto Naskh Arabic", "PingFang SC", "Microsoft YaHei", monospace;
+   --cth-font-figures: var(--cth-font-mono);
+ 
+-  /* Type scale — v0.3.4: one step tighter (Inter reads larger than Pixelify
+-     at equal px, and the controls were oversized) */
++  /* Type scale */
+   --cth-text-display-lg: 16px;
+-  --cth-text-display-md: 12px;
+-  --cth-text-display-sm: 8px;
+-  --cth-text-body-lg:    16px;
+-  --cth-text-body-md:    14px;
+-  --cth-text-body-sm:    13px;
+-  --cth-text-mono-md:    14px;
+-  --cth-text-mono-sm:    13px;
+-
+-  /* Line heights — integer multiples */
+-  --cth-lh-display-lg: 24px;
+-  --cth-lh-display-md: 20px;
+-  --cth-lh-display-sm: 12px;
+-  --cth-lh-body-lg:    24px;
++  --cth-text-display-md: 13px;
++  --cth-text-display-sm: 10px;
++  --cth-text-body-lg:    15px;
++  --cth-text-body-md:    13.5px;
++  --cth-text-body-sm:    12.5px;
++  --cth-text-mono-md:    13.5px;
++  --cth-text-mono-sm:    12.5px;
++
++  /* Line heights */
++  --cth-lh-display-lg: 22px;
++  --cth-lh-display-md: 18px;
++  --cth-lh-display-sm: 14px;
++  --cth-lh-body-lg:    22px;
+   --cth-lh-body-md:    20px;
+   --cth-lh-body-sm:    18px;
+   --cth-lh-mono:       20px;
+ 
+-  /* Hard drop shadow — no blur, softer than before */
+-  --cth-shadow-hard: 3px 3px 0 rgba(26, 19, 32, 0.14);
+-
+-  /* Panel borders — v0.3.4: single hairlines. The old three-layer package
+-     boxed every surface in thick chrome; structure now comes from surface
+-     contrast, not outlines. Dialogs keep one slightly stronger line. */
+-  --cth-panel-border:          inset 0 0 0 1px var(--cth-ink-300);
+-  /* Text that sits ON an accent fill (a selected tab, a filled chip). The
+-     accents are LIGHT surfaces in BOTH themes, so this is dark in both — using
+-     ink-900 here inverts with the theme and paints near-white on a pale accent,
+-     which is the one place the theme switch actively hurts legibility. */
+-  --cth-on-accent: #1A1320;
+-  /* The accent names some screens read. Classic's accent is its lemon,
+-     mixed from tokens the dark theme restates, so one definition serves both
+-     themes. */
+-  --cth-accent: var(--cth-lemon);
+-  --cth-accent-hover: color-mix(in srgb, var(--cth-lemon) 80%, white);
+-  --cth-accent-ink: var(--cth-on-accent);
+-  --cth-accent-text: color-mix(in srgb, var(--cth-lemon) 55%, var(--cth-ink-900));
+-  --cth-accent-soft: color-mix(in srgb, var(--cth-lemon) 20%, var(--cth-cream-50));
++  /* Elevation */
++  --cth-shadow-hard: 0 6px 20px rgba(15, 23, 42, 0.08);
++
++  /* Borders & Brand Accent */
++  --cth-panel-border:          inset 0 0 0 1px var(--cth-ink-100);
++  --cth-on-accent:             #FFFFFF;
++  --cth-brand:                 #4F46E5;
++  --cth-brand-hover:           #4338CA;
++  --cth-brand-soft:            rgba(79, 70, 229, 0.12);
++  --cth-accent:                var(--cth-lilac);
++  --cth-accent-hover:          color-mix(in srgb, var(--cth-lilac) 84%, white);
++  --cth-accent-ink:            var(--cth-on-accent);
++  --cth-accent-text:           #4338CA;
++  --cth-accent-soft:           rgba(99, 102, 241, 0.12);
+ 
+   --cth-panel-border-inset:    inset 0 0 0 1px var(--cth-ink-100);
+   --cth-panel-border-terminal: inset 0 0 0 1px var(--cth-ink-300);
+-  --cth-panel-border-dialog:   inset 0 0 0 1px var(--cth-ink-500);
++  --cth-panel-border-dialog:   inset 0 0 0 1px var(--cth-ink-300);
+ }
+ 
+-/* ── Dark theme ──────────────────────────────────────────────────────────────
+-   One token swap darkens the WHOLE app. Shades of black with a near-white text
+-   ramp, tuned for READABILITY first and measured rather than eyeballed. Stamped
+-   by design/theme.ts as data-cth-theme on <html>; the terminal palette and
+-   per-agent Claude session themes follow the same switch.
+-
+-   THE BUG THIS FIXES. Text was never the problem — ink-900 measured 11-14:1 and
+-   ink-700 8-9.6:1 against every surface. `ink-300` was, at 1.73-2.09:1. That
+-   token is not decoration: it is this app's entire structural language, used
+-   187 times and 93 of those as `inset 0 0 0 1px` — the border on every button,
+-   input, panel, card and chip. Below ~3:1 a 1px line is not perceivable, so in
+-   dark mode the edges defining every control simply were not there, and the UI
+-   read as flat washes of grey. ink-300 is now 3.12-3.59:1 and ink-100 stays
+-   deliberately quieter (1.47-1.69:1) for dividers that should recede.
+-
+-   NOT BLACK, AND NOT WHITE. A first pass took the ground to #0E0E11 and text to
+-   #EDECEA, which measured beautifully and read as harsh: near-black behind
+-   near-white is maximum contrast, and maximum contrast is not the same as
+-   comfortable. The ground now sits at luminance 0.009-0.020 (visibly lifted off
+-   black, still unambiguously a dark theme) and text at 0.71 rather than 0.84 —
+-   a warm off-white. Everything still clears its floor with room to spare.
+-
+-   Every value below is verified against WCAG contrast for the five surfaces it
+-   can appear on: body text >= 4.5, structural borders >= 3.0. Accents are held
+-   to a narrow luminance band (0.36-0.44) so no single hue fluoresces against
+-   the black and colour never becomes the thing carrying the layout. */
++/* ── Modern Dark Studio (Default) ─────────────────────────────────────────── */
+ :root[data-cth-theme='dark'] {
+-  /* Base surfaces — a graded elevation ramp, darkest where light mode was
+-     lightest. Neutral with a whisper of the brand's violet warmth. */
+-  --cth-cream-50:  #17171B;   /* app ground — dark, deliberately NOT black */
+-  --cth-cream-100: #1D1D22;
+-  --cth-cream-200: #26262C;
+-  --cth-cream-300: #313139;
+-  --cth-paper-100: #1A1A1F;   /* cards, inputs, terminals */
+-  --cth-paper-200: #222229;
+-
+-  /* Ink → off-white text ramp (never #FFF — glare) */
+-  --cth-ink-900: #DEDBD6;   /* 10.9-13.0:1 — primary text, warm off-white */
+-  --cth-ink-700: #B3B0AC;   /*  7.0-8.3:1  — secondary text */
+-  --cth-ink-500: #96919F;   /*  4.9-5.8:1  — tertiary / hints */
+-  --cth-ink-300: #787684;   /*  3.4-4.0:1  — BORDERS. must stay >= 3.0 */
+-  --cth-ink-100: #3E3D46;   /*  1.4-1.7:1  — dividers, meant to recede */
+-
+-  /* Accents — one step lighter/softer than the light set so they read on dark
+-     without fluorescing */
+-  --cth-coral: #E08C82;       --cth-mint:  #74C096;
+-  --cth-sky:   #6FB3C4;       --cth-lemon: #CFAA57;
+-  --cth-lilac: #A896E3;       --cth-peach: #DFA57F;
+-
+-  /* Accent "-light" fills double as chip/selection backgrounds — deep muted
+-     versions so light text (ink-900) stays readable on top. */
+-  --cth-coral-light: #3B2724;
+-  --cth-mint-light:  #1E3227;
+-  --cth-sky-light:   #1F3238;
+-  --cth-lemon-light: #332C1D;
+-  --cth-lilac-light: #2B2740;
+-  --cth-peach-light: #352822;
+-
+-  /* Status — dark-tuned counterparts (same hue language) */
+-  --cth-status-idle:     #6F6C77;
+-  --cth-dot-idle:        var(--cth-status-idle);
+-  --cth-status-thinking: #64ACBB;
+-  --cth-status-working:  #D8B052;
+-  --cth-dot-working:     var(--cth-status-working);
+-  --cth-status-waiting:  #8095DC;
+-  --cth-status-blocked:  #DF8078;
+-  --cth-status-success:  #6FB88B;
+-  /* The quietest status, but still a MARK the user must be able to find — at
+-     the old #3D3C44 it measured 1.54:1 on the new ground and simply vanished. */
+-  --cth-status-ghost:    #6C6A76;
+-  --cth-status-compacting: #9D8BD2;
+-  --cth-status-looping:    #D69A55;
+-  --cth-status-typing:     #CBA24A;
+-
+-  /* Hard shadow reads as depth, not void */
+-  --cth-shadow-hard: 4px 4px 0 rgba(0, 0, 0, 0.45);
++  /* Obsidian / Deep Slate surfaces */
++  --cth-cream-50:  #0B0E14;
++  --cth-cream-100: #111622;
++  --cth-cream-200: #171E2E;
++  --cth-cream-300: #20293D;
++  --cth-paper-100: #0E131D;
++  --cth-paper-200: #151C2B;
++
++  /* Cool crisp text ramp */
++  --cth-ink-900: #EEF2F8;
++  --cth-ink-700: #B6C2D6;
++  --cth-ink-500: #7E8DA6;
++  --cth-ink-300: #374561;
++  --cth-ink-100: #222B3E;
++
++  /* Studio accents */
++  --cth-coral: #F87171;       --cth-coral-light: #351C22;
++  --cth-mint:  #34D399;       --cth-mint-light:  #133128;
++  --cth-sky:   #38BDF8;       --cth-sky-light:   #132C3B;
++  --cth-lemon: #F5B749;       --cth-lemon-light: #332714;
++  --cth-lilac: #818CF8;       --cth-lilac-light: #202345;
++  --cth-peach: #FB923C;       --cth-peach-light: #342215;
++
++  /* Status */
++  --cth-status-idle:       #64748B;
++  --cth-dot-idle:          var(--cth-status-idle);
++  --cth-status-thinking:   #38BDF8;
++  --cth-status-working:    #F5B749;
++  --cth-dot-working:       var(--cth-status-working);
++  --cth-status-waiting:    #818CF8;
++  --cth-status-blocked:    #F87171;
++  --cth-status-success:    #34D399;
++  --cth-status-ghost:      #475569;
++  --cth-status-compacting: #A78BFA;
++  --cth-status-looping:    #FB923C;
++  --cth-status-typing:     #EAB308;
++
++  /* Brand & Active Accents */
++  --cth-on-accent:   #0B0E14;
++  --cth-brand:       #6366F1;
++  --cth-brand-hover: #818CF8;
++  --cth-brand-soft:  rgba(99, 102, 241, 0.18);
++  --cth-accent:      #818CF8;
++  --cth-accent-hover:#A5B4FC;
++  --cth-accent-ink:  #0B0E14;
++  --cth-accent-text: #A5B4FC;
++  --cth-accent-soft: rgba(129, 140, 248, 0.16);
++
++  --cth-shadow-hard: 0 8px 24px rgba(0, 0, 0, 0.36);
+ }
+diff --git a/src/renderer/src/design/tokens.ts b/src/renderer/src/design/tokens.ts
+index e02328859..619d5adbf 100644
+--- a/src/renderer/src/design/tokens.ts
++++ b/src/renderer/src/design/tokens.ts
+@@ -57,9 +57,9 @@ export const space = {
+ } as const;
+ 
+ export const type = {
+-  display: '"Press Start 2P", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Geeza Pro", "Noto Naskh Arabic", "Segoe UI Historic", monospace',
+-  ui: '"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Geeza Pro", "Noto Naskh Arabic", "Segoe UI Historic", sans-serif',
+-  mono: '"JetBrains Mono", ui-monospace, "SF Mono", Menlo, "PingFang SC", "Microsoft YaHei", "Noto Sans Mono CJK SC", "Noto Sans CJK SC", "Geeza Pro", "Noto Naskh Arabic", "Segoe UI Historic", monospace'
++  display: '"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "Cairo", "Noto Naskh Arabic", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif',
++  ui: '"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "Cairo", "Noto Naskh Arabic", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif',
++  mono: '"JetBrains Mono", ui-monospace, "SF Mono", Menlo, "Noto Naskh Arabic", "PingFang SC", "Microsoft YaHei", monospace'
+ } as const;
+ 
+ export const tileSize = 32; // px — the world is built from 32×32 tiles
+diff --git a/src/renderer/src/hooks/useHive.ts b/src/renderer/src/hooks/useHive.ts
+index 27e178ed5..aa9cd55d8 100644
+--- a/src/renderer/src/hooks/useHive.ts
++++ b/src/renderer/src/hooks/useHive.ts
+@@ -40,6 +40,7 @@ import { canDeliverToAgent, canSendNowMidTurn, deliverWithAcknowledgement, promp
+ import { forgetExitedTerminals } from '../../../shared/openQuestion';
+ import { openQuestions } from '@/store/openQuestions';
+ import { OFFICE_CAST, DEFAULT_CHARACTER } from '@/scene/office/castRoster';
++import { isLiteMode } from '@/design/performance';
+ import { terminalWorkOrderPrompt } from '../../../shared/terminalWorkOrder';
+ 
+ const GOD_ID = 'god';
+@@ -487,7 +488,7 @@ export function useHive(config: HarnessConfig | null): void {
+       }
+     }).catch(() => {}); };
+     read();
+-    const timer = setInterval(read, 2000);
++    const timer = setInterval(read, isLiteMode() ? 4500 : 2000);
+     return () => { stopped = true; clearInterval(timer); };
+   }, [config?.onboardingComplete]);
+ 
+@@ -938,7 +939,7 @@ export function useHive(config: HarnessConfig | null): void {
+           updateAgent(a.id, { status: 'idle', action: 'idle', carrying: undefined });
+         }
+       }
+-    }, QUIESCE_POLL_MS);
++    }, isLiteMode() ? 8000 : QUIESCE_POLL_MS);
+     return () => clearInterval(iv);
+   }, [config?.onboardingComplete]);
+ 
+@@ -1007,7 +1008,7 @@ export function useHive(config: HarnessConfig | null): void {
+           }
+         } catch { /* ignore */ }
+       }
+-    }, 4000);
++    }, isLiteMode() ? 7000 : 4000);
+     return () => clearInterval(iv);
+   }, [config?.onboardingComplete]);
+ 
+@@ -1399,7 +1400,7 @@ export function useHive(config: HarnessConfig | null): void {
+       debounce = setTimeout(() => { debounce = null; flush(); }, 200);
+     };
+     const unsub = useStore.subscribe(schedule);
+-    const iv = setInterval(flush, 3000);
++    const iv = setInterval(flush, isLiteMode() ? 5000 : 3000);
+     schedule();
+     return () => { unsub(); if (debounce) clearTimeout(debounce); clearInterval(iv); };
+   }, [config?.onboardingComplete]);
+diff --git a/src/renderer/src/main.tsx b/src/renderer/src/main.tsx
+index a9ea171b8..edb15ac42 100644
+--- a/src/renderer/src/main.tsx
++++ b/src/renderer/src/main.tsx
+@@ -15,6 +15,7 @@ import './i18n';
+ // dresses the cast from the very first portrait.
+ import './design/season';
+ import { startWindowControls } from './design/windowChrome';
++import { isLiteMode } from './design/performance';
+ import { WindowDragStrip } from './components/WindowDragStrip';
+ 
+ const favicon = document.createElement('link');
+@@ -69,7 +70,10 @@ document.body.appendChild(noticeRoot);
+ createRoot(noticeRoot).render(<><RecoveryNotice /><IntegrityBanner /></>);
+ 
+ // The season's decorations get their own root, so they sit over every screen without the app tree knowing about them.
+-const seasonRoot = document.createElement('div');
+-seasonRoot.id = 'cth-season';
+-document.body.appendChild(seasonRoot);
+-createRoot(seasonRoot).render(<HalloweenLayer />);
++// Skipped in Lite Mode to keep background DOM animations off.
++if (!isLiteMode()) {
++  const seasonRoot = document.createElement('div');
++  seasonRoot.id = 'cth-season';
++  document.body.appendChild(seasonRoot);
++  createRoot(seasonRoot).render(<HalloweenLayer />);
++}
+diff --git a/src/renderer/src/scene/office/LiteOfficeFloor.tsx b/src/renderer/src/scene/office/LiteOfficeFloor.tsx
+new file mode 100644
+index 000000000..d90987f24
+--- /dev/null
++++ b/src/renderer/src/scene/office/LiteOfficeFloor.tsx
+@@ -0,0 +1,491 @@
++import { useCallback } from 'react';
++import { useTranslation } from 'react-i18next';
++import { useStore, type Agent } from '@/store/store';
++import { SpritePortrait } from '@/components/SpritePortrait';
++import { PixelBadge, labelKeyByStatus } from '@/components/PixelBadge';
++import { EngineMark } from '@/components/EngineMark';
++import { ContextGauge, contextPercent, percentColor, segmentsOf } from '@/components/agentRow/ContextGauge';
++import { Ago } from '@/components/agentRow/Ago';
++import { useAgentMenu } from '@/components/agentRow/AgentContextMenu';
++import { requestComposerFocus } from '@/components/MessageQueueComposer';
++import { useHasTerminalDraft } from '@/components/terminalPool';
++import { ticketOf, useTaskLedger } from '@/store/taskLedger';
++import type { HiveTask } from '@/components/TasksKanban';
++import { castMemberFor } from './castRoster';
++import { actionWords } from '@shared/floorActionWord';
++import { ENGINE_NAME } from '@shared/engine';
++import { modelWord } from '@/store/config';
++import { isLiteMode, setFloorMode } from '@/design/performance';
++import { useRtl } from '@/i18n/useDirection';
++
++export function LiteOfficeFloor() {
++  const { t } = useTranslation();
++  const rtl = useRtl();
++  const agents = useStore((s) => s.agents);
++  const selectedId = useStore((s) => s.selectedId);
++  const select = useStore((s) => s.select);
++  const setFullscreen = useStore((s) => s.setFullscreen);
++  const setAddAgentOpen = useStore((s) => s.setAddAgentOpen);
++  const openTaskDetail = useStore((s) => s.openTaskDetail);
++  const requestCommandCenterTab = useStore((s) => s.requestCommandCenterTab);
++  const { tasks } = useTaskLedger(isLiteMode() ? 10000 : 5000);
++
++  const onMessage = useCallback((id: string) => {
++    select(id);
++    requestComposerFocus(id);
++  }, [select]);
++
++  const menu = useAgentMenu({
++    onOpen: select,
++    onMessage,
++    onRename: select
++  });
++
++  const god = agents.find((a) => a.isGod);
++  const workers = agents.filter((a) => !a.isGod);
++
++  const workingCount = agents.filter((a) => a.status === 'working' || a.status === 'thinking' || a.status === 'compacting').length;
++  const blockedCount = agents.filter((a) => a.status === 'blocked' || a.status === 'waiting' || a.status === 'looping').length;
++  const idleCount = agents.filter((a) => a.status === 'idle' || a.status === 'success' || a.status === 'sleeping').length;
++
++  const openGodTab = (tab: string) => {
++    if (god) {
++      if (selectedId !== god.id) select(god.id);
++      requestCommandCenterTab(tab);
++    }
++  };
++
++  return (
++    <div
++      data-lite-office-floor
++      style={{
++        width: '100%',
++        height: '100%',
++        overflowY: 'auto',
++        overflowX: 'hidden',
++        padding: '18px 20px 60px',
++        background: 'var(--cth-cream-50)',
++        boxShadow: 'inset 0 0 0 1px var(--cth-ink-100)',
++        borderRadius: 'var(--cth-radius-lg, 14px)',
++        display: 'flex',
++        flexDirection: 'column',
++        gap: 16
++      }}
++    >
++      {/* Top Studio Header */}
++      <div style={{
++        display: 'flex',
++        alignItems: 'center',
++        justifyContent: 'space-between',
++        gap: 12,
++        flexWrap: 'wrap',
++        paddingBottom: 12,
++        borderBottom: '1px solid var(--cth-ink-100)'
++      }}>
++        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
++          <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
++            <div style={{
++              fontFamily: 'var(--cth-font-display)',
++              fontSize: 15,
++              fontWeight: 700,
++              color: 'var(--cth-ink-900)',
++              letterSpacing: '-0.01em'
++            }}>
++              {rtl ? 'استوديو الوكلاء' : 'Agent Studio'}
++            </div>
++            <div style={{ fontSize: 12, color: 'var(--cth-ink-500)' }}>
++              {rtl
++                ? 'واجهة خفيفة بدون استهلاك رسوميات — انقر مرتين على أي وكيل لفتح التيرمينال الكامل'
++                : 'Zero-WebGL studio floor — double-click any agent for fullscreen terminal'}
++            </div>
++          </div>
++          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
++            <StatPill label={rtl ? 'الكل' : 'Total'} count={agents.length} color="var(--cth-ink-500)" />
++            <StatPill label={rtl ? 'يعمل الآن' : 'Working'} count={workingCount} color="var(--cth-status-working)" />
++            <StatPill label={rtl ? 'جاهز' : 'Idle'} count={idleCount} color="var(--cth-status-idle)" />
++            {blockedCount > 0 && (
++              <StatPill label={rtl ? 'ينتظرك' : 'Needs you'} count={blockedCount} color="var(--cth-status-blocked)" />
++            )}
++          </div>
++        </div>
++
++        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
++          <HeaderActionButton
++            onClick={() => setAddAgentOpen(true)}
++            primary
++            label={rtl ? '+ إضافة وكيل' : '+ Add Agent'}
++          />
++          {god && (
++            <>
++              <HeaderActionButton
++                onClick={() => openGodTab('tasks')}
++                label={rtl ? 'المهام' : 'Tasks'}
++              />
++              <HeaderActionButton
++                onClick={() => openGodTab('triggers')}
++                label={rtl ? 'المشغلات' : 'Triggers'}
++              />
++            </>
++          )}
++          <HeaderActionButton
++            onClick={() => setFloorMode('pixi')}
++            title={rtl ? 'التبديل إلى مكتب البكسل الكلاسيكي (Pixi 2D)' : 'Switch to Classic 2D Pixi Office'}
++            label={rtl ? '🎮 المكتب الكلاسيكي' : '🎮 Classic Pixi'}
++          />
++        </div>
++      </div>
++
++      {/* Commander / Lead Pod */}
++      {god && (
++        <PodCard
++          agent={god}
++          isGod
++          selected={selectedId === god.id}
++          ticket={ticketOf(tasks, god.id)}
++          onSelect={() => select(god.id)}
++          onOpenFullscreen={() => { if (god.ptyId) setFullscreen(god.id); else select(god.id); }}
++          onOpenTask={(tid) => openTaskDetail(tid)}
++          onContextMenu={(e) => menu.open(e, god.id)}
++        />
++      )}
++
++      {/* Team Workers Grid */}
++      {workers.length > 0 && (
++        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
++          <div style={{
++            fontSize: 11,
++            fontWeight: 600,
++            color: 'var(--cth-ink-500)',
++            textTransform: 'uppercase',
++            letterSpacing: '0.06em'
++          }}>
++            {rtl ? `فريق العمل (${workers.length})` : `Active Team (${workers.length})`}
++          </div>
++          <div style={{
++            display: 'grid',
++            gridTemplateColumns: 'repeat(auto-fill, minmax(236px, 1fr))',
++            gap: 12
++          }}>
++            {workers.map((w) => (
++              <PodCard
++                key={w.id}
++                agent={w}
++                selected={selectedId === w.id}
++                ticket={ticketOf(tasks, w.id)}
++                onSelect={() => select(w.id)}
++                onOpenFullscreen={() => { if (w.ptyId) setFullscreen(w.id); else select(w.id); }}
++                onOpenTask={(tid) => openTaskDetail(tid)}
++                onContextMenu={(e) => menu.open(e, w.id)}
++              />
++            ))}
++          </div>
++        </div>
++      )}
++
++      {workers.length === 0 && god && (
++        <div style={{
++          padding: '20px 18px',
++          borderRadius: 'var(--cth-radius-md, 10px)',
++          background: 'var(--cth-cream-100)',
++          boxShadow: 'inset 0 0 0 1px var(--cth-ink-100)',
++          display: 'flex',
++          alignItems: 'center',
++          justifyContent: 'space-between',
++          gap: 12,
++          flexWrap: 'wrap'
++        }}>
++          <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
++            <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--cth-ink-900)' }}>
++              {rtl ? 'القائد جاهز لاستقبال المهام' : 'Commander is ready on the floor'}
++            </span>
++            <span style={{ fontSize: 12, color: 'var(--cth-ink-500)' }}>
++              {rtl
++                ? 'يمكنك إضافة وكلاء متخصصين في البرمجة أو البحث أو التصميم والاختبار للعمل معه.'
++                : 'Hire specialized agents (Developer, Designer, QA, Researcher) or upload custom photos.'}
++            </span>
++          </div>
++          <HeaderActionButton
++            onClick={() => setAddAgentOpen(true)}
++            label={rtl ? '+ توظيف وكيل جديد' : '+ Hire Specialist'}
++          />
++        </div>
++      )}
++
++      {menu.element}
++    </div>
++  );
++}
++
++function StatPill({ label, count, color }: { label: string; count: number; color: string }) {
++  return (
++    <span style={{
++      display: 'inline-flex',
++      alignItems: 'center',
++      gap: 6,
++      padding: '3px 9px',
++      borderRadius: 999,
++      background: 'var(--cth-cream-200)',
++      boxShadow: 'inset 0 0 0 1px var(--cth-ink-100)',
++      fontSize: 11.5,
++      color: 'var(--cth-ink-700)',
++      fontWeight: 500
++    }}>
++      <span style={{ width: 7, height: 7, borderRadius: '50%', background: color, flexShrink: 0 }} />
++      <span>{label}</span>
++      <span style={{ fontFamily: 'var(--cth-font-figures)', fontWeight: 600, color: 'var(--cth-ink-900)' }}>{count}</span>
++    </span>
++  );
++}
++
++function HeaderActionButton({
++  label,
++  onClick,
++  primary,
++  title
++}: {
++  label: string;
++  onClick: () => void;
++  primary?: boolean;
++  title?: string;
++}) {
++  return (
++    <button
++      type="button"
++      onClick={onClick}
++      title={title}
++      style={{
++        height: 30,
++        padding: '0 11px',
++        borderRadius: 'var(--cth-radius-sm, 6px)',
++        border: 'none',
++        cursor: 'pointer',
++        fontSize: 12,
++        fontWeight: 600,
++        background: primary ? 'var(--cth-brand, var(--cth-accent))' : 'var(--cth-cream-200)',
++        color: primary ? '#FFFFFF' : 'var(--cth-ink-900)',
++        boxShadow: primary ? 'none' : 'inset 0 0 0 1px var(--cth-ink-300)',
++        transition: 'transform 100ms ease, opacity 120ms ease'
++      }}
++    >
++      {label}
++    </button>
++  );
++}
++
++interface PodCardProps {
++  agent: Agent;
++  isGod?: boolean;
++  selected: boolean;
++  ticket?: HiveTask | null;
++  onSelect: () => void;
++  onOpenFullscreen: () => void;
++  onOpenTask: (id: string) => void;
++  onContextMenu: (e: React.MouseEvent) => void;
++}
++
++function PodCard({
++  agent,
++  isGod = false,
++  selected,
++  ticket,
++  onSelect,
++  onOpenFullscreen,
++  onOpenTask,
++  onContextMenu
++}: PodCardProps) {
++  const { t } = useTranslation();
++  const rtl = useRtl();
++  const typing = useHasTerminalDraft(agent.ptyId);
++  const cast = castMemberFor(agent.character);
++  const roleLabel = rtl ? (cast?.roleAr ?? agent.description) : (cast?.role ?? agent.description);
++  const engine = ENGINE_NAME[agent.provider ?? 'claude'];
++  const word = modelWord(agent.provider, agent.model) ?? t('fullscreenTerminal.cliDefault');
++  const pct = contextPercent(agent.contextTokens, agent.contextLimit);
++  const segments = pct !== null ? segmentsOf(pct) : Math.min(8, Math.max(0, agent.progress));
++  const crashed = agent.exit?.verdict === 'crashed';
++
++  const statusText = agent.exit
++    ? `${crashed ? t('agentRow.crashed') : agent.exit.verdict === 'finished' ? t('agentRow.finished') : t('agentRow.stopped')}`
++    : (agent.status !== 'idle' && agent.action)
++      ? actionWords(agent.action, t)
++      : (agent.lastPrompt || agent.recentAssistantText || (agent.action && actionWords(agent.action, t)) || t(labelKeyByStatus[agent.status]));
++
++  const accentVar = `var(--cth-${agent.accent})`;
++  const accentSoftVar = `var(--cth-${agent.accent}-light)`;
++
++  return (
++    <div
++      role="button"
++      tabIndex={0}
++      data-lite-pod={agent.id}
++      onClick={onSelect}
++      onDoubleClick={onOpenFullscreen}
++      onContextMenu={onContextMenu}
++      onKeyDown={(e) => {
++        if (e.target !== e.currentTarget) return;
++        if (e.key === 'Enter' || e.key === ' ') {
++          e.preventDefault();
++          onSelect();
++        }
++      }}
++      style={{
++        padding: isGod ? '14px 16px' : '12px 14px',
++        borderRadius: 'var(--cth-radius-md, 10px)',
++        background: isGod
++          ? `linear-gradient(135deg, ${accentSoftVar} 0%, var(--cth-cream-100) 58%)`
++          : 'var(--cth-cream-100)',
++        boxShadow: selected
++          ? `inset 0 0 0 2px ${accentVar}, 0 6px 18px rgba(0,0,0,0.22)`
++          : isGod
++            ? `inset 0 0 0 1.5px ${accentVar}, 0 4px 14px rgba(0,0,0,0.14)`
++            : 'inset 0 0 0 1px var(--cth-ink-100)',
++        cursor: 'pointer',
++        display: 'flex',
++        flexDirection: 'column',
++        gap: 10,
++        transition: 'box-shadow 140ms ease, transform 140ms ease',
++        textAlign: rtl ? 'right' : 'left'
++      }}
++    >
++      <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
++        <div style={{
++          width: isGod ? 54 : 44,
++          height: isGod ? 54 : 44,
++          borderRadius: 12,
++          background: accentSoftVar,
++          boxShadow: `inset 0 0 0 1.5px ${accentVar}`,
++          display: 'flex',
++          alignItems: 'center',
++          justifyContent: 'center',
++          overflow: 'hidden',
++          flexShrink: 0
++        }}>
++          <SpritePortrait character={agent.character} size={isGod ? 50 : 40} rounded={10} />
++        </div>
++
++        <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 }}>
++          <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
++            <span style={{
++              fontSize: isGod ? 15 : 13.5,
++              fontWeight: 700,
++              color: 'var(--cth-ink-900)',
++              whiteSpace: 'nowrap',
++              overflow: 'hidden',
++              textOverflow: 'ellipsis'
++            }}>
++              {agent.name}
++            </span>
++            {isGod && (
++              <span style={{
++                fontSize: 10,
++                fontWeight: 700,
++                padding: '1px 7px',
++                borderRadius: 999,
++                background: accentVar,
++                color: '#0B0E14',
++                flexShrink: 0
++              }}>
++                {rtl ? 'القائد' : t('agentCard.boss')}
++              </span>
++            )}
++            <PixelBadge
++              status={typing ? 'typing' : agent.status}
++              style={{ marginInlineStart: 'auto', fontSize: 11, padding: '1px 7px' }}
++            />
++          </div>
++
++          <div style={{
++            display: 'flex',
++            alignItems: 'center',
++            gap: 6,
++            minWidth: 0,
++            fontSize: 11.5,
++            color: 'var(--cth-ink-500)'
++          }}>
++            {roleLabel && (
++              <span style={{
++                whiteSpace: 'nowrap',
++                overflow: 'hidden',
++                textOverflow: 'ellipsis',
++                maxWidth: 180
++              }}>
++                {roleLabel}
++              </span>
++            )}
++            <span style={{ opacity: 0.4 }}>·</span>
++            <EngineMark provider={agent.provider} size={13} title={`${engine} · ${word}`} />
++            <span style={{
++              whiteSpace: 'nowrap',
++              overflow: 'hidden',
++              textOverflow: 'ellipsis'
++            }}>
++              {word}
++            </span>
++          </div>
++        </div>
++      </div>
++
++      {/* Live task / snippet line */}
++      <div style={{
++        display: 'flex',
++        alignItems: 'center',
++        gap: 8,
++        minWidth: 0,
++        padding: '7px 10px',
++        borderRadius: 'var(--cth-radius-sm, 6px)',
++        background: 'var(--cth-paper-100)',
++        boxShadow: 'inset 0 0 0 1px var(--cth-ink-100)',
++        fontSize: 12,
++        color: agent.exit ? 'var(--cth-coral)' : 'var(--cth-ink-700)'
++      }}>
++        {!agent.exit && ticket && (
++          <button
++            type="button"
++            onClick={(e) => { e.stopPropagation(); onOpenTask(ticket.id); }}
++            title={ticket.title}
++            style={{
++              border: 'none',
++              borderRadius: 5,
++              padding: '1px 6px',
++              background: accentSoftVar,
++              color: 'var(--cth-ink-900)',
++              fontFamily: 'var(--cth-font-mono)',
++              fontSize: 11,
++              fontWeight: 600,
++              cursor: 'pointer',
++              flexShrink: 0
++            }}
++          >
++            {ticket.id}
++          </button>
++        )}
++        <span style={{
++          flex: 1,
++          minWidth: 0,
++          whiteSpace: 'nowrap',
++          overflow: 'hidden',
++          textOverflow: 'ellipsis'
++        }}>
++          {statusText}
++        </span>
++        {!agent.exit && <Ago ts={agent.recentTextTs} style={{ fontSize: 11, color: 'var(--cth-ink-500)' }} />}
++      </div>
++
++      {/* Bottom context meter */}
++      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
++        <ContextGauge segments={segments} accent={agent.accent} height={4} />
++        {pct !== null && (
++          <span style={{
++            fontFamily: 'var(--cth-font-figures)',
++            fontSize: 11,
++            fontWeight: 600,
++            color: percentColor(pct),
++            flexShrink: 0
++          }}>
++            {pct}%
++          </span>
++        )}
++      </div>
++    </div>
++  );
++}
+diff --git a/src/renderer/src/scene/office/OfficeFloor.tsx b/src/renderer/src/scene/office/OfficeFloor.tsx
+index ed1b47305..ba84ece21 100644
+--- a/src/renderer/src/scene/office/OfficeFloor.tsx
++++ b/src/renderer/src/scene/office/OfficeFloor.tsx
+@@ -29,7 +29,8 @@ import { planHalloween } from './seasonPlan';
+ import { SeasonDecor } from './SeasonDecor';
+ import { floorActionWord } from '@shared/floorActionWord';
+ import type { TFunction } from 'i18next';
+-import { floorPaused, applyFloorPause, drawOnceWhilePaused, drawSettledWhilePaused, FLOOR_MAX_FPS } from './floorPause';
++import { floorPaused, applyFloorPause, drawOnceWhilePaused, drawSettledWhilePaused, FLOOR_MAX_FPS, FLOOR_LITE_MAX_FPS } from './floorPause';
++import { isLiteMode } from '@/design/performance';
+ 
+ // The map, tileset atlases, desk-claim order, errand spots, coffee-economy
+ // tiles, prop anchors, monitor gids and palette all come from OFFICE_THEME
+@@ -1894,7 +1895,7 @@ export function OfficeFloor() {
+       // (see Camera.update and Character.updateWalk). Without those a capped floor
+       // would take five seconds to settle its fit after a window resize instead of
+       // 1.6, and its characters would walk at 83% speed.
+-      app.ticker.maxFPS = FLOOR_MAX_FPS;
++      app.ticker.maxFPS = isLiteMode() ? FLOOR_LITE_MAX_FPS : FLOOR_MAX_FPS;
+       // init() is async: the floor may already be behind a fullscreen terminal
+       // or in a hidden window by the time we get here, and app.init() starts the
+       // ticker itself (and attaching the canvas puts Pixi's event listener on
+diff --git a/src/renderer/src/scene/office/castRoster.ts b/src/renderer/src/scene/office/castRoster.ts
+index bdc47c8bb..616240d68 100644
+--- a/src/renderer/src/scene/office/castRoster.ts
++++ b/src/renderer/src/scene/office/castRoster.ts
+@@ -46,7 +46,11 @@ export type OfficeCharacterName = BuiltinCharacterName | CustomAvatarId | Preset
+ export interface CastMember {
+   name: OfficeCharacterName;
+   displayName: string;
+-  /** Signature accent color (hex) — used for the in-scene selection glow. */
++  /** Short professional role shown in modern studio cards & picker. */
++  role?: string;
++  /** Arabic role subtitle when RTL/Arabic UI is active. */
++  roleAr?: string;
++  /** Signature accent color (hex) — used for glow & studio badge. */
+   shirt: string;
+   /** Blurb shown when this character is picked / has no description yet. */
+   blurb: string;
+@@ -55,21 +59,21 @@ export interface CastMember {
+ /** Selectable roster, in display order. Built-ins only: custom avatars and
+  *  presets are listed by the picker from their own sources. */
+ export const OFFICE_CAST: CastMember[] = [
+-  { name: 'michael',  displayName: 'Michael',  shirt: '#5a6b8c', blurb: "World's best boss" },
+-  { name: 'jim',      displayName: 'Jim',      shirt: '#6fa8dc', blurb: 'Salesman, prankster' },
+-  { name: 'pam',      displayName: 'Pam',      shirt: '#9caf88', blurb: 'Receptionist, artist' },
+-  { name: 'dwight',   displayName: 'Dwight',   shirt: '#b89b3e', blurb: 'Assistant (to the) RM' },
+-  { name: 'kevin',    displayName: 'Kevin',    shirt: '#4a7ab5', blurb: 'Accounting' },
+-  { name: 'angela',   displayName: 'Angela',   shirt: '#8a86a6', blurb: 'Head of accounting' },
+-  { name: 'oscar',    displayName: 'Oscar',    shirt: '#7a4b6b', blurb: 'Accountant' },
+-  { name: 'stanley',  displayName: 'Stanley',  shirt: '#8c5a4b', blurb: 'Sales, crossword' },
+-  { name: 'phyllis',  displayName: 'Phyllis',  shirt: '#b08bbf', blurb: 'Sales' },
+-  { name: 'andy',     displayName: 'Andy',     shirt: '#6fae6f', blurb: 'Cornell, a cappella' },
+-  { name: 'kelly',    displayName: 'Kelly',    shirt: '#d16ba5', blurb: 'Customer service' },
+-  { name: 'ryan',     displayName: 'Ryan',     shirt: '#3a3a44', blurb: 'The temp' },
+-  { name: 'toby',     displayName: 'Toby',     shirt: '#9a8c5a', blurb: 'Human resources' },
+-  { name: 'creed',    displayName: 'Creed',    shirt: '#6b7a4b', blurb: 'Quality assurance' },
+-  { name: 'meredith', displayName: 'Meredith', shirt: '#b5544a', blurb: 'Supplier relations' },
++  { name: 'michael',  displayName: 'Commander',  role: 'Lead & Orchestrator',    roleAr: 'القائد والمنسّق',     shirt: '#6366F1', blurb: 'Lead & Orchestrator · القائد والمنسّق العام' },
++  { name: 'jim',      displayName: 'Developer',  role: 'Full-Stack Engineer',    roleAr: 'مهندس برمجيات',       shirt: '#38BDF8', blurb: 'Full-Stack Engineer · المبرمج' },
++  { name: 'pam',      displayName: 'Designer',   role: 'UI/UX Designer',         roleAr: 'مصمم واجهات',         shirt: '#F472B6', blurb: 'UI/UX Designer · المصمم' },
++  { name: 'dwight',   displayName: 'Architect',  role: 'Security & Code Review', roleAr: 'المراجع والمعماري',   shirt: '#F59E0B', blurb: 'Security & Code Review · المراجع' },
++  { name: 'kevin',    displayName: 'Analyst',    role: 'Data & Insights',        roleAr: 'محلل بيانات',         shirt: '#10B981', blurb: 'Data & Insights · المحلل' },
++  { name: 'angela',   displayName: 'QA Tester',  role: 'Quality & Testing',      roleAr: 'مهندس جودة واختبار', shirt: '#A78BFA', blurb: 'Quality & Testing · المختبر' },
++  { name: 'oscar',    displayName: 'Researcher', role: 'Deep Research',          roleAr: 'باحث تقني',           shirt: '#2DD4BF', blurb: 'Deep Research · الباحث' },
++  { name: 'stanley',  displayName: 'DevOps',     role: 'Infra & Releases',       roleAr: 'مهندس بنية ونشر',     shirt: '#FB923C', blurb: 'Infra & Releases · البنية التحتية' },
++  { name: 'phyllis',  displayName: 'Writer',     role: 'Docs & Content',         roleAr: 'كاتب محتوى وتوثيق',   shirt: '#E879F9', blurb: 'Docs & Content · الكاتب' },
++  { name: 'andy',     displayName: 'Product',    role: 'Product Manager',        roleAr: 'مدير منتج',           shirt: '#4ADE80', blurb: 'Product Manager · مدير المنتج' },
++  { name: 'kelly',    displayName: 'Growth',     role: 'Marketing & Comms',      roleAr: 'نمو وتسويق',          shirt: '#FB7185', blurb: 'Marketing & Comms · التسويق' },
++  { name: 'ryan',     displayName: 'Scout',      role: 'Rapid Prototyper',       roleAr: 'مطور تجارب سريعة',    shirt: '#94A3B8', blurb: 'Rapid Prototyper · مساعد سريع' },
++  { name: 'toby',     displayName: 'Support',    role: 'Customer & Ops Support', roleAr: 'دعم ومساعدة',         shirt: '#60A5FA', blurb: 'Customer & Ops Support · الدعم' },
++  { name: 'creed',    displayName: 'Debugger',   role: 'Bug Hunter',             roleAr: 'صائد الأخطاء',        shirt: '#C084FC', blurb: 'Bug Hunter · صائد الأخطاء' },
++  { name: 'meredith', displayName: 'Automator',  role: 'Scripts & Integrations', roleAr: 'مهندس أتمتة',         shirt: '#F87171', blurb: 'Scripts & Integrations · الأتمتة' },
+ ];
+ 
+ export const CAST_BY_NAME: Record<BuiltinCharacterName, CastMember> =
+diff --git a/src/renderer/src/scene/office/floorPause.ts b/src/renderer/src/scene/office/floorPause.ts
+index 10689d111..b36e78ba0 100644
+--- a/src/renderer/src/scene/office/floorPause.ts
++++ b/src/renderer/src/scene/office/floorPause.ts
+@@ -69,3 +69,4 @@ export function drawSettledWhilePaused(ticker: { update(): void; maxFPS: number
+  *  SPEED: after the motion fixes (Character.updateWalk, Camera.update) every
+  *  thing covers the same ground per second, just in fewer steps. */
+ export const FLOOR_MAX_FPS = 30;
++export const FLOOR_LITE_MAX_FPS = 12;
+diff --git a/src/shared/avatars.ts b/src/shared/avatars.ts
+index ce85fcf4b..5402c2bd4 100644
+--- a/src/shared/avatars.ts
++++ b/src/shared/avatars.ts
+@@ -116,10 +116,22 @@ export interface CustomAvatar {
+   id: string;
+   name: string;
+   recipe: AvatarRecipe;
++  /** Optional square cropped photo (base64 PNG/JPEG/WebP data URL). When present,
++   *  SpritePortrait renders the photo directly; `recipe` remains a fallback for
++   *  the Classic Pixi 2D floor sprites. */
++  imageDataUrl?: string;
+   createdAt: string;
+   updatedAt: string;
+ }
+ 
++export const DEFAULT_PHOTO_RECIPE: AvatarRecipe = {
++  skin: 'light',
++  hair: 'styleShort',
++  hairc: [42, 32, 24],
++  cloth: 'hoodie',
++  c1: [99, 102, 241]
++};
++
+ export const CUSTOM_PREFIX = 'custom:';
+ export const PRESET_PREFIX = 'preset:';
+ export type CustomAvatarId = `custom:${string}`;
+@@ -151,7 +163,18 @@ export function newCustomAvatarId(now = Date.now()): string {
+ export const MAX_CUSTOM_AVATARS = 48;
+ /** Longest avatar name. It doubles as the agent name the picker fills in. */
+ export const MAX_AVATAR_NAME = 24;
++/** Cap uploaded avatar images (~180 KB decoded) so config.json stays snappy. */
++export const MAX_AVATAR_IMAGE_CHARS = 240_000;
+ const ID_RE = /^[a-z0-9]{4,40}$/;
++const IMAGE_DATA_URL_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
++
++/** Accept a compact base64 PNG/JPEG/WebP data URL, or return undefined. */
++export function sanitizeAvatarImageDataUrl(v: unknown): string | undefined {
++  if (typeof v !== 'string') return undefined;
++  const s = v.trim();
++  if (s.length === 0 || s.length > MAX_AVATAR_IMAGE_CHARS) return undefined;
++  return IMAGE_DATA_URL_RE.test(s) ? s : undefined;
++}
+ 
+ /** Trim, collapse whitespace and cut to MAX_AVATAR_NAME. Empty when nothing
+  *  usable is left, so a caller can substitute its own default. */
+@@ -168,10 +191,18 @@ export function normalizeCustomAvatar(input: unknown, now = new Date().toISOStri
+   if (typeof a.id !== 'string' || !ID_RE.test(a.id)) return null;
+   const name = sanitizeAvatarName(a.name);
+   if (!name) return null;
+-  const recipe = normalizeRecipe(a.recipe);
++  const imageDataUrl = sanitizeAvatarImageDataUrl(a.imageDataUrl);
++  const recipe = normalizeRecipe(a.recipe ?? (imageDataUrl ? DEFAULT_PHOTO_RECIPE : null));
+   if (!recipe) return null;
+   const iso = (v: unknown): string => (typeof v === 'string' && !Number.isNaN(Date.parse(v)) ? v : now);
+-  return { id: a.id, name, recipe, createdAt: iso(a.createdAt), updatedAt: iso(a.updatedAt) };
++  return {
++    id: a.id,
++    name,
++    recipe,
++    ...(imageDataUrl ? { imageDataUrl } : {}),
++    createdAt: iso(a.createdAt),
++    updatedAt: iso(a.updatedAt)
++  };
+ }
+ 
+ // ─── validation ─────────────────────────────────────────────────────────────
+-- 
+2.56.1
+

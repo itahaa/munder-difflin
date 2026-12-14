@@ -10,6 +10,7 @@ import { PixelPanel } from './PixelPanel';
 import { Icon } from './Icon';
 import { useIntegrityIssues } from './integrityIssues';
 import { GraphicsSetting } from './GraphicsSetting';
+import { useLiteMode, setLiteMode, useFloorMode, setFloorMode } from '@/design/performance';
 import { CodexFoldersSection } from './CodexFoldersSection';
 import { CodexMemorySwitches } from './settings/CodexMemorySwitches';
 import { ResponseStyleSection } from './ResponseStyleSection';
@@ -95,6 +96,8 @@ export function SettingsModal({ config, onClose, initialSection }: SettingsModal
     statusDot, warnTile, dangerHead, errorText
   } = settingsKit;
   const { t, i18n } = useTranslation();
+  const liteMode = useLiteMode();
+  const floorModeNow = useFloorMode();
   const godName = useStore((s) => s.agents.find((a) => a.isGod)?.name) ?? 'the orchestrator';
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -678,6 +681,51 @@ export function SettingsModal({ config, onClose, initialSection }: SettingsModal
                             <PixelButton variant={simpleMode ? 'primary' : 'secondary'} size="sm" onClick={toggleSimpleMode}>
                               {simpleMode ? t('common.on') : t('common.off')}
                             </PixelButton>
+                          </div>
+                          {/* Lite Mode: reduces RAM/CPU (5k terminal scrollback, DOM terminal, lighter polling, no seasonal animations) */}
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                              <span style={{ fontSize: 13, lineHeight: '20px', color: 'var(--cth-ink-900)' }}>
+                                {i18n.language === 'ar' ? 'وضع الأداء الخفيف (Lite Mode)' : 'Lite Performance Mode'}
+                              </span>
+                              <span style={{ fontSize: 12, lineHeight: '16px', color: 'var(--cth-ink-500)' }}>
+                                {i18n.language === 'ar'
+                                  ? 'يقلل استهلاك الرام والمعالج (5 آلاف سطر للتيرمينال، بدون WebGL، وتحديث أهدأ في الخلفية). يُطبّق على النوافذ الجديدة.'
+                                  : 'Cuts RAM & CPU usage (5k terminal buffer, DOM renderer, lighter polling, no seasonal FX). Applies to new terminals.'}
+                              </span>
+                            </div>
+                            <PixelButton variant={liteMode ? 'primary' : 'secondary'} size="sm" onClick={() => setLiteMode(!liteMode)}>
+                              {liteMode ? t('common.on') : t('common.off')}
+                            </PixelButton>
+                          </div>
+                          {/* Office Floor Engine: Lite Studio (CSS) vs Classic Pixi (2D) */}
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                              <span style={{ fontSize: 13, lineHeight: '20px', color: 'var(--cth-ink-900)' }}>
+                                {i18n.language === 'ar' ? 'واجهة المكتب (Office Floor)' : 'Office Floor Engine'}
+                              </span>
+                              <span style={{ fontSize: 12, lineHeight: '16px', color: 'var(--cth-ink-500)' }}>
+                                {i18n.language === 'ar'
+                                  ? 'اختر واجهة Studio الخفيفة بدون كارت شاشة، أو مكتب البكسل الكلاسيكي (Pixi).'
+                                  : 'Choose the lightweight zero-WebGL Studio floor, or the Classic 2D Pixi canvas.'}
+                              </span>
+                            </div>
+                            <div style={{ display: 'inline-flex', gap: 4, flexShrink: 0 }}>
+                              <PixelButton
+                                variant={floorModeNow === 'lite' ? 'primary' : 'secondary'}
+                                size="sm"
+                                onClick={() => setFloorMode('lite')}
+                              >
+                                {i18n.language === 'ar' ? 'Lite Studio' : 'Lite Studio (CSS)'}
+                              </PixelButton>
+                              <PixelButton
+                                variant={floorModeNow === 'pixi' ? 'primary' : 'secondary'}
+                                size="sm"
+                                onClick={() => setFloorMode('pixi')}
+                              >
+                                {i18n.language === 'ar' ? 'Classic Pixi' : 'Classic Pixi (2D)'}
+                              </PixelButton>
+                            </div>
                           </div>
                           {/* Graphics: Auto, GPU or CPU only, from the next start. */}
                           <GraphicsSetting />

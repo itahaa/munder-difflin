@@ -4208,7 +4208,7 @@ if (gotInstanceLock) {
 const WINDOW_BAR_HEIGHT = 38;
 function windowFrame(): Pick<Electron.BrowserWindowConstructorOptions, 'titleBarStyle' | 'titleBarOverlay'> {
   if (process.platform === 'darwin') return { titleBarStyle: 'hiddenInset' };
-  return { titleBarStyle: 'hidden', titleBarOverlay: { color: '#FFFDF5', symbolColor: '#3D2E4A', height: WINDOW_BAR_HEIGHT } };
+  return { titleBarStyle: 'hidden', titleBarOverlay: { color: '#111622', symbolColor: '#B6C2D6', height: WINDOW_BAR_HEIGHT } };
 }
 /** Off the Mac, the menu row is never drawn (a Linux window would draw it under the hidden title bar); the menu
  *  stays the application's, so its shortcuts still work, and opens from our bar. */
@@ -4235,7 +4235,7 @@ function createWindow(opts: { floor?: boolean } = {}): BrowserWindow {
     minWidth: MIN_WIN.width,
     minHeight: MIN_WIN.height,
     title: officeTitle(),
-    backgroundColor: '#FFF8E7',
+    backgroundColor: '#0B0E14',
     ...windowFrame(),
     show: false,
     webPreferences: {

@@ -116,9 +116,21 @@ export interface CustomAvatar {
   id: string;
   name: string;
   recipe: AvatarRecipe;
+  /** Optional square cropped photo (base64 PNG/JPEG/WebP data URL). When present,
+   *  SpritePortrait renders the photo directly; `recipe` remains a fallback for
+   *  the Classic Pixi 2D floor sprites. */
+  imageDataUrl?: string;
   createdAt: string;
   updatedAt: string;
 }
+
+export const DEFAULT_PHOTO_RECIPE: AvatarRecipe = {
+  skin: 'light',
+  hair: 'styleShort',
+  hairc: [42, 32, 24],
+  cloth: 'hoodie',
+  c1: [99, 102, 241]
+};
 
 export const CUSTOM_PREFIX = 'custom:';
 export const PRESET_PREFIX = 'preset:';
@@ -151,7 +163,18 @@ export function newCustomAvatarId(now = Date.now()): string {
 export const MAX_CUSTOM_AVATARS = 48;
 /** Longest avatar name. It doubles as the agent name the picker fills in. */
 export const MAX_AVATAR_NAME = 24;
+/** Cap uploaded avatar images (~180 KB decoded) so config.json stays snappy. */
+export const MAX_AVATAR_IMAGE_CHARS = 240_000;
 const ID_RE = /^[a-z0-9]{4,40}$/;
+const IMAGE_DATA_URL_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
+
+/** Accept a compact base64 PNG/JPEG/WebP data URL, or return undefined. */
+export function sanitizeAvatarImageDataUrl(v: unknown): string | undefined {
+  if (typeof v !== 'string') return undefined;
+  const s = v.trim();
+  if (s.length === 0 || s.length > MAX_AVATAR_IMAGE_CHARS) return undefined;
+  return IMAGE_DATA_URL_RE.test(s) ? s : undefined;
+}
 
 /** Trim, collapse whitespace and cut to MAX_AVATAR_NAME. Empty when nothing
  *  usable is left, so a caller can substitute its own default. */
@@ -168,10 +191,18 @@ export function normalizeCustomAvatar(input: unknown, now = new Date().toISOStri
   if (typeof a.id !== 'string' || !ID_RE.test(a.id)) return null;
   const name = sanitizeAvatarName(a.name);
   if (!name) return null;
-  const recipe = normalizeRecipe(a.recipe);
+  const imageDataUrl = sanitizeAvatarImageDataUrl(a.imageDataUrl);
+  const recipe = normalizeRecipe(a.recipe ?? (imageDataUrl ? DEFAULT_PHOTO_RECIPE : null));
   if (!recipe) return null;
   const iso = (v: unknown): string => (typeof v === 'string' && !Number.isNaN(Date.parse(v)) ? v : now);
-  return { id: a.id, name, recipe, createdAt: iso(a.createdAt), updatedAt: iso(a.updatedAt) };
+  return {
+    id: a.id,
+    name,
+    recipe,
+    ...(imageDataUrl ? { imageDataUrl } : {}),
+    createdAt: iso(a.createdAt),
+    updatedAt: iso(a.updatedAt)
+  };
 }
 
 // ─── validation ─────────────────────────────────────────────────────────────

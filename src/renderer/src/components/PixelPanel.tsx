@@ -16,7 +16,7 @@ export interface PixelPanelProps {
 const borderByVariant: Record<Variant, string> = {
   default:  'var(--cth-panel-border)',
   inset:    'var(--cth-panel-border-inset)',
-  active:   'var(--cth-panel-border)',  // accent overlay added separately
+  active:   'var(--cth-panel-border)',
   terminal: 'var(--cth-panel-border-terminal)',
   dialog:   'var(--cth-panel-border-dialog)'
 };
@@ -26,7 +26,7 @@ const fillByVariant: Record<Variant, string> = {
   inset:    'var(--cth-cream-200)',
   active:   'var(--cth-cream-100)',
   terminal: 'var(--cth-paper-100)',
-  dialog:   'var(--cth-cream-50)'
+  dialog:   'var(--cth-cream-100)'
 };
 
 export function PixelPanel({
@@ -40,18 +40,19 @@ export function PixelPanel({
 }: PixelPanelProps) {
   const baseStyle: CSSProperties = {
     background: fillByVariant[variant],
-    boxShadow: borderByVariant[variant],
+    boxShadow: variant === 'dialog'
+      ? `${borderByVariant[variant]}, var(--cth-shadow-hard)`
+      : borderByVariant[variant],
+    borderRadius: 'var(--cth-radius-md, 10px)',
     padding: noPadding ? 0 : 'var(--cth-space-3)',
     position: 'relative',
     ...style
   };
 
-  // Active variant: paint accent over the middle border slot (3px ring at 1px inset)
   if (variant === 'active' && accent) {
     baseStyle.boxShadow = `
-      inset 0 0 0 1px var(--cth-ink-100),
-      inset 0 0 0 3px var(--cth-${accent}),
-      inset 0 0 0 5px var(--cth-ink-900)`;
+      inset 0 0 0 1.5px var(--cth-${accent}),
+      0 4px 14px rgba(0, 0, 0, 0.16)`;
   }
 
   return (
@@ -60,13 +61,17 @@ export function PixelPanel({
         <div
           style={{
             margin: noPadding ? 0 : '-12px -12px 12px',
-            padding: '6px 12px 4px',
-            background: accent ? `var(--cth-${accent})` : 'var(--cth-cream-200)',
+            padding: '10px 14px',
+            borderTopLeftRadius: 'var(--cth-radius-md, 10px)',
+            borderTopRightRadius: 'var(--cth-radius-md, 10px)',
+            background: accent ? `var(--cth-${accent}-light)` : 'var(--cth-cream-200)',
             color: 'var(--cth-ink-900)',
             fontFamily: 'var(--cth-font-display)',
-            fontSize: 'var(--cth-text-display-md)',
-            lineHeight: 'var(--cth-lh-display-md)',
-            boxShadow: 'inset 0 -1px 0 var(--cth-ink-900)'
+            fontSize: 12,
+            fontWeight: 700,
+            letterSpacing: '0.03em',
+            lineHeight: '18px',
+            boxShadow: 'inset 0 -1px 0 var(--cth-ink-100)'
           }}
         >
           {title}
